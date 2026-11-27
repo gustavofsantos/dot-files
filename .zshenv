@@ -3,6 +3,9 @@ export EDITOR='nvim'
 export GOPATH="$HOME/go"
 export PATH="$GOPATH/bin:$PATH"
 
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_ENV_HINTS=1
+
 export ENGINEERING_HOME="$HOME/engineering"
 export PERSONAL_SESSIONS_DIR="$ENGINEERING_HOME/.ai-sessions"
 export GEM_HOME="$HOME/.gem"
@@ -35,28 +38,17 @@ export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 export PATH="$HOME/.git-ai/bin:$PATH"
 
-alias v="nvim"
-alias vim="nvim"
-alias jest="npx jest"
-alias prisma="npx prisma"
-alias rt="npm run test"
-alias emacs="emacsclient -c -a 'emacs'"
-alias em="emacs -nw"
-alias wez="flatpak run org.wezfurlong.wezterm"
-alias g="git"
-alias trename="tmux rename-session"
-alias ..="cd .."
-alias dka="docker stop \$(docker ps -q)"
-alias ll="ls -lhF --color"
-alias la="ls -lahF --color"
-alias lsd="ls -lhF --color | grep --color=never '^d'"
-alias gogh="bash -c  \"\$(wget -qO- https://git.io/vQgMr)\""
-alias hm="home-manager"
-alias nxe="nix-env"
-alias ls="eza --icons -w 80"
-alias lza="eza --icons -1 -a -l --total-size"
-alias zj="zellij"
-alias eee="tmux-sessionizer"
-alias GO="z \$(zoxide query --list | fzf)"
-alias cursor-agent="REVIEW_AUTHOR=cursor agent"
+
+
+# pnpm
+export PNPM_HOME="$HOME/.local/share/pnpm"
+case ":$PATH:" in
+  *":$PNPM_HOME:"*) ;;
+  *) export PATH="$PNPM_HOME:$PATH" ;;
+esac
+# pnpm end
+
+# bun completions
+[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
+
 . "$HOME/.cargo/env"

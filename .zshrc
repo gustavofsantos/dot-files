@@ -1,25 +1,16 @@
-export HISTFILE=$HOME/.zsh_history
-export HISTTIMEFORMAT="[%F %T] "
-export SAVEHIST=10000
-export HISTSIZE=100000
-export HOMEBREW_NO_AUTO_UPDATE=1
-export HOMEBREW_NO_ENV_HINTS=1
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=100000
+SAVEHIST=100000
 
-autoload -Uz compinit && compinit
+setopt APPEND_HISTORY
+setopt SHARE_HISTORY
+setopt HIST_IGNORE_DUPS
+setopt HIST_EXPIRE_DUPS_FIRST
+setopt HIST_FIND_NO_DUPS
 
-fpath=("$HOME/completions/" $fpath)
-
-## functions
-function note () {
-  nvim $NOTES_HOME/$(date +%Y%m%d%H%M%S).md
-}
-function journal () {
-  nvim $JOURNALS_HOME/$(date +%Y-%m-%d).md
-}
-function drmid-fn {
-  imgs=$(docker images -q -f dangling=true)
-  [ ! -z "$imgs" ] && docker rmi "$imgs" || echo "no dangling images."
-}
+setopt AUTOCD
+setopt NOBEEP
+setopt NUMERIC_GLOB_SORT
 
 if command -v "zoxide" &> /dev/null; then
   eval "$(zoxide init zsh)"
@@ -53,6 +44,16 @@ if command -v "entire" &> /dev/null; then
   source <(entire completion zsh)
 fi
 
+if command -v "/opt/homebrew/bin/brew" &> /dev/null; then
+  eval "$(/opt/homebrew/bin/brew shellenv)"
+fi
+
+if command -v "/home/linuxbrew/.linuxbrew/bin/brew" &> /dev/null; then
+    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv zsh)"
+fi
+
+if [ -e "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env";  fi
+
 if [ -e "$HOME/.local_envs" ]; then source "$HOME/.local_envs"; fi
 if [ -e "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env";  fi
 if [ -e "$HOME/.deno/env" ]; then . "$HOME/.deno/env"; fi
@@ -63,13 +64,30 @@ if [ -s "$NVM_DIR/bash_completion" ]; then source "$NVM_DIR/bash_completion"; fi
 if [ -e "$HOME/.turso" ]; then . "$HOME/.turso/env"; fi
 if [ -e "$HOME/.zshlocal" ]; then source "$HOME/.zshlocal"; fi
 
-# pnpm
-export PNPM_HOME="$HOME/.local/share/pnpm"
-case ":$PATH:" in
-  *":$PNPM_HOME:"*) ;;
-  *) export PATH="$PNPM_HOME:$PATH" ;;
-esac
-# pnpm end
+autoload -Uz compinit && compinit
 
-# bun completions
-[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
+fpath=("$HOME/completions/" $fpath)
+
+alias v="nvim"
+alias vim="nvim"
+alias jest="npx jest"
+alias prisma="npx prisma"
+alias rt="npm run test"
+alias emacs="emacsclient -c -a 'emacs'"
+alias em="emacs -nw"
+alias wez="flatpak run org.wezfurlong.wezterm"
+alias g="git"
+alias trename="tmux rename-session"
+alias ..="cd .."
+alias dka="docker stop \$(docker ps -q)"
+alias ll="ls -lhF --color"
+alias la="ls -lahF --color"
+alias lsd="ls -lhF --color | grep --color=never '^d'"
+alias gogh="bash -c  \"\$(wget -qO- https://git.io/vQgMr)\""
+alias hm="home-manager"
+alias nxe="nix-env"
+alias ls="eza --icons -w 80"
+alias lza="eza --icons -1 -a -l --total-size"
+alias zj="zellij"
+alias eee="tmux-sessionizer"
+alias GO="z \$(zoxide query --list | fzf)"
