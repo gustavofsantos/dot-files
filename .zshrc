@@ -16,6 +16,11 @@ setopt AUTOCD
 setopt NOBEEP
 setopt NUMERIC_GLOB_SORT
 
+autoload -Uz compinit
+compinit -d "$XDG_CACHE_HOME/zsh/zcompdump"
+zstyle ':completition:*' menu select
+zstyle ':completition:*' matcher-list 'm:{a-z}={A-Za-z}'
+
 if command -v "zoxide" &> /dev/null; then
   eval "$(zoxide init zsh)"
 fi
@@ -24,29 +29,29 @@ if command -v "starship" &> /dev/null; then
   eval "$(starship init zsh)"
 fi
 
-if command -v "sheldon" &> /dev/null; then
-  eval "$(sheldon source)"
-fi
+# if command -v "sheldon" &> /dev/null; then
+#   eval "$(sheldon source)"
+# fi
 
-if command -v "pyenv" &> /dev/null; then
-  eval "$(pyenv virtualenv-init -)"
-fi
+# if command -v "pyenv" &> /dev/null; then
+#   eval "$(pyenv virtualenv-init -)"
+# fi
 
 if command -v "mise" &> /dev/null; then
   eval "$(mise activate zsh)"
 fi
 
-if command -v "fnm" &> /dev/null; then
-  eval "$(fnm env --use-on-cd --shell zsh)"
-fi
+# if command -v "fnm" &> /dev/null; then
+#   eval "$(fnm env --use-on-cd --shell zsh)"
+# fi
 
 if command -v "but" &> /dev/null; then
   eval "$(but completions zsh)"
 fi
 
-if command -v "entire" &> /dev/null; then
-  source <(entire completion zsh)
-fi
+# if command -v "entire" &> /dev/null; then
+#   source <(entire completion zsh)
+# fi
 
 if command -v "/opt/homebrew/bin/brew" &> /dev/null; then
   eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -57,9 +62,7 @@ if command -v "/home/linuxbrew/.linuxbrew/bin/brew" &> /dev/null; then
 fi
 
 if [ -e "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env";  fi
-
 if [ -e "$HOME/.local_envs" ]; then source "$HOME/.local_envs"; fi
-if [ -e "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env";  fi
 if [ -e "$HOME/.deno/env" ]; then . "$HOME/.deno/env"; fi
 if [ -e "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then . "$HOME/.nix-profile/etc/profile.d/nix.sh"; fi
 if [ -e "$HOME/.sdkman/bin/sdkman-init.sh" ]; then source "$HOME/.sdkman/bin/sdkman-init.sh"; fi
@@ -68,9 +71,13 @@ if [ -s "$NVM_DIR/bash_completion" ]; then source "$NVM_DIR/bash_completion"; fi
 if [ -e "$HOME/.turso" ]; then . "$HOME/.turso/env"; fi
 if [ -e "$HOME/.zshlocal" ]; then source "$HOME/.zshlocal"; fi
 
-autoload -Uz compinit && compinit
+# mac
+if [[ -f /opt/homebrew/opt/fzf/shell/key-bindings.zsh ]]; then
+  source /opt/homebrew/opt/fzf/shell/key-bindings.zsh
+  source /opt/homebrew/opt/fzf/shell/completion.zsh
+fi
 
-fpath=("$HOME/completions/" $fpath)
+# todo: linux
 
 alias v="nvim"
 alias vim="nvim"
