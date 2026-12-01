@@ -43,7 +43,9 @@ Re-running `setup.sh` is idempotent (`ln -sf`).
   accepted over a build step. Edit both copies when changing an agent's body.
 - `.claude/agents/`, `.cursor/agents/` — subagent definitions, one `.md` each, linked into
   `~/.claude/agents/` and `~/.cursor/agents/` by `install-agents.sh`. `worker` serves
-  `orchestrate`; `maintainability-reviewer` is a read-only reviewer. Claude copies use Claude keys
+  `orchestrate`; `maintainability-reviewer` is a read-only reviewer; `desloper` strips slop
+  from the branch diff and `pre-mortem` hunts for production-breaking failures in a change, both
+  in a clean context (they replaced the `deslop` and `pre-mortem` skills). Claude copies use Claude keys
   (`model: haiku`, `tools`, `skills`); Cursor copies use Cursor keys (`model: composer-2.5`,
   `readonly`)
 - `.claude/mods/` — Claude Code mods (function-hook plugins), one directory each, linked into `~/.claude/mods/` by `install-agents.sh` and loaded through `CLAUDE_CODE_PLUGIN_DIRS` (see "Mods")
