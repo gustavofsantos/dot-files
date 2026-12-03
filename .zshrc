@@ -5,6 +5,10 @@ export HISTSIZE=100000
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_ENV_HINTS=1
 
+# C-d on an empty prompt must not close the shell (and its tmux pane):
+# C-d also scrolls tmux copy-mode, and a pane that left copy-mode gets it.
+setopt IGNORE_EOF
+
 autoload -Uz compinit && compinit
 
 fpath=("$HOME/completions/" $fpath)
