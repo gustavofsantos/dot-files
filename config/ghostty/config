@@ -1,14 +1,7 @@
-# Berkeley Mono
-# adjust-cell-height = 6
-
-# Mono Lisa
-#adjust-cell-height = 2
-#font-feature = +liga,-dlig,+calt,zero,+ss01,+ss14
-
 #font-family = Operator Mono
-font-family = CommitMono
+#font-family = CommitMono
 #font-family = BerkeleyMono Nerd Font
-#font-family = MonoLisa Nerd Font
+font-family = MonoLisa Nerd Font
 #font-family = Iosevka Custom
 adjust-cell-height = 4
 font-size = 12
