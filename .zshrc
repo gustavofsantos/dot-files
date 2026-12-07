@@ -2,12 +2,16 @@ HISTFILE="$HOME/.zsh_history"
 HISTSIZE=100000
 SAVEHIST=100000
 
+# C-d on an empty prompt must not close the shell (and its tmux pane):
+# C-d also scrolls tmux copy-mode, and a pane that left copy-mode gets it.
+setopt IGNORE_EOF
+
+autoload -Uz compinit && compinit
 setopt APPEND_HISTORY
 setopt SHARE_HISTORY
 setopt HIST_IGNORE_DUPS
 setopt HIST_EXPIRE_DUPS_FIRST
 setopt HIST_FIND_NO_DUPS
-
 setopt AUTOCD
 setopt NOBEEP
 setopt NUMERIC_GLOB_SORT
