@@ -9,9 +9,7 @@ disable-model-invocation: true
 # Clear Writing
 
 Make the document easier to understand without changing its truth, intent, or technical
-meaning. Infer the mode from the request: `review` (findings only), `edit` (local prose),
-`shape` (structure, flow, terminology), `verify` (audit claims against evidence), or
-`finalize` (all of them).
+meaning.
 
 Priority: factual correctness > semantic fidelity > structure > terminology > narrative >
 readability > brevity. Never trade a higher item for a lower one.
@@ -40,12 +38,4 @@ nominal forms (`realizar a implementação de` → `implementar`), avoid `o mesm
 `a nível de`, and `no que tange a`, and keep the implicit subject unless it causes ambiguity.
 Keep project-standard English terms (`deploy`, `rollback`, `feature flag`) in both
 languages. Use one term per concept and prefer project, then
-company, then industry terminology. If `.clear-writing.yml` exists, it is project policy
-(preferred, protected, and discouraged terms, acronyms, sources).
-
-## Output
-
-- `review`: main issues, findings labeled `critical` / `major` / `minor`, next action.
-- `edit` / `shape` / `finalize`: the revised document, plus `Validation notes` only for
-  unresolved factual risks, contradictions, or intentional semantic changes.
-- `verify`: verified claims, unsupported claims, contradictions, unknowns.
+company, then industry terminology.
