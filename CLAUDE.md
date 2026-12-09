@@ -68,7 +68,7 @@ the next session with no install step. Re-run `setup.sh` only to add or remove a
 
 There is no separate rules mechanism. Focused steering and workflow profiles are skills.
 The `rules-of-*` and `way-of-*` families stay model-invocable on purpose, so their
-descriptions must name a narrow, focused effect. The `smelly-*` family and
+descriptions must name a narrow, focused effect. `critical-review` and
 `rules-of-legacy-code` are manual profiles with `disable-model-invocation: true`. Scenario
 skills can activate when a request matches their narrow boundary. Review, end-gate, and
 batch skills (such as `reflect`) remain explicit when automatic use could take over another

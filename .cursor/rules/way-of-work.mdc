@@ -22,5 +22,5 @@ When the user asks for a feature or behavior change, follow the `way-of-work` sk
 ## Companion skills
 
 - Planning slices: `way-of-planning`
-- Test quality: `smelly-test`
+- Test quality: `rules-of-testing`
 - Post-green cleanup: `rules-of-refactoring`
