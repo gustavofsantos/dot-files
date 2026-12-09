@@ -1,10 +1,10 @@
 ---
-name: critical-review
+name: review-me
 description: Critically review the current change and cut it down to the smallest diff that still does the job, removing slop, needless guards, and duplicated tests.
 disable-model-invocation: true
 ---
 
-# Critical Review
+# Review
 
 Review the current implementation. Be critical. Remove what doesn't make sense so the
 solution is simpler and more direct. The goal is the fewest changed lines that still deliver
