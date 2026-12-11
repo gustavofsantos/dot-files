@@ -1,0 +1,784 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["tree-sitter==0.27.0", "tree-sitter-language-pack==0.13.0"]
+# ///
+"""projection — structural views of a repository, extracted with tree-sitter.
+
+An extraction is JSON: {"aspect", "entities": [...], "relationships": [...]}.
+A comparison pairs two extractions by entity id. render draws either one.
+
+Usage:
+  projection aspects [--repo DIR]
+  projection extract ASPECT [REV] [--repo DIR]
+  projection compare ASPECT [RANGE] [--before FILE] [--after FILE] [--repo DIR]
+  projection render [FILE|-] [--format auto|mermaid|markdown] [--all]
+  projection query LANG QUERY.scm [--ext .a,.b] [--repo DIR]
+
+REV is a git revision; omitted, the working tree (uncommitted work included).
+RANGE is A..B, A...B (from their merge-base), A (against the working tree),
+or A... (merge-base of A and HEAD, against the working tree).
+"""
+
+import argparse
+import io
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from pathlib import Path
+
+from tree_sitter import Query, QueryCursor
+from tree_sitter_language_pack import get_language, get_parser
+
+SKIP_DIRS = {".git", "target", "node_modules", ".cpcache", ".shadow-cljs", ".clj-kondo", ".lsp"}
+EXTS = {"clojure": [".clj", ".cljs", ".cljc"], "rust": [".rs"]}
+
+
+def fail(msg, code=2):
+    print(f"projection: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def text(node):
+    return node.text.decode("utf-8", "replace")
+
+
+def squash(s):
+    return re.sub(r"\s+", " ", s).strip()
+
+
+# ── Source trees ──────────────────────────────────────────────────────────────
+
+
+def git(repo, *args, **kw):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, **kw)
+    if r.returncode != 0:
+        fail(f"git {' '.join(args)}: {r.stderr if isinstance(r.stderr, str) else r.stderr.decode()}")
+    return r.stdout
+
+
+def repo_root(arg):
+    start = Path(arg or ".").resolve()
+    r = subprocess.run(["git", "-C", str(start), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else start
+
+
+class Tree:
+    """A revision's files: the working tree, or `git archive REV` in a temp dir."""
+
+    def __init__(self, repo, rev=None):
+        self.repo, self.rev, self._tmp = repo, rev, None
+        if rev is None:
+            self.root = repo
+        else:
+            self._tmp = tempfile.TemporaryDirectory(prefix="projection-")
+            self.root = Path(self._tmp.name)
+            data = git(repo, "archive", "--format=tar", rev)
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                tar.extractall(self.root, filter="data")
+
+    def files(self, exts):
+        if self.rev is None and (self.repo / ".git").exists():
+            out = git(self.repo, "ls-files", "-z", "-co", "--exclude-standard").decode()
+            paths = [p for p in out.split("\0") if p]
+        else:
+            paths = []
+            for d, dirs, names in os.walk(self.root):
+                dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
+                paths += [os.path.relpath(os.path.join(d, n), self.root) for n in names]
+        return sorted(p for p in paths if Path(p).suffix in exts and (self.root / p).is_file())
+
+    def parse(self, lang, path):
+        return get_parser(lang).parse((self.root / path).read_bytes()).root_node
+
+    def close(self):
+        if self._tmp:
+            self._tmp.cleanup()
+
+
+def resolve_range(repo, spec):
+    """RANGE → (before_rev, after_rev); None means the working tree."""
+    if spec is None:
+        return "HEAD", None
+    if "..." in spec:
+        a, b = spec.split("...", 1)
+        base = git(repo, "merge-base", a or "HEAD", b or "HEAD", text=True).strip()
+        return base[:12], (b or None)
+    if ".." in spec:
+        a, b = spec.split("..", 1)
+        return a or "HEAD", b or "HEAD"
+    return spec, None
+
+
+# ── Clojure ───────────────────────────────────────────────────────────────────
+
+
+def vals(node):
+    return node.children_by_field_name("value")
+
+
+def sym(node):
+    """Symbol name without metadata; ns-qualified when written so."""
+    if node is None or node.type != "sym_lit":
+        return None
+    name = node.child_by_field_name("name")
+    ns = node.child_by_field_name("namespace")
+    return f"{text(ns)}/{text(name)}" if ns else (text(name) if name else None)
+
+
+def head(node):
+    """Unqualified name of a list's first symbol: (clojure.core/defn …) → defn."""
+    vs = vals(node) if node.type == "list_lit" else []
+    if not vs or vs[0].type != "sym_lit":
+        return None
+    name = vs[0].child_by_field_name("name")
+    return text(name) if name else None
+
+
+def private(sym_node):
+    for m in sym_node.children_by_field_name("meta") + sym_node.children_by_field_name("old_meta"):
+        t = squash(text(m))
+        if t in ("^:private", "#^:private") or re.search(r":private\s+true", t):
+            return True
+    return False
+
+
+def libspecs(node, prefix=None, splice=False):
+    """Namespaces named by one :require/:use entry (prefix lists and reader conditionals included)."""
+    qual = (lambda s: f"{prefix}.{s}") if prefix else (lambda s: s)
+    t = node.type
+    if t == "sym_lit":
+        return [qual(sym(node))]
+    if t in ("read_cond_lit", "splicing_read_cond_lit"):
+        spliced = t == "splicing_read_cond_lit"
+        return [n for v in vals(node) if v.type != "kwd_lit" for n in libspecs(v, prefix, spliced)]
+    if t in ("vec_lit", "list_lit"):
+        xs = vals(node)
+        if splice:
+            return [n for x in xs for n in libspecs(x, prefix)]
+        if not xs or xs[0].type != "sym_lit":
+            return []
+        first, rest = qual(sym(xs[0])), xs[1:]
+        if t == "list_lit" or (rest and rest[0].type in ("sym_lit", "vec_lit", "list_lit")):
+            return [n for r in rest for n in libspecs(r, first)]
+        return [first]
+    return []
+
+
+def ns_requires(ns_form):
+    out = []
+
+    def walk(items):
+        for v in items:
+            if v.type == "list_lit" and vals(v) and vals(v)[0].type == "kwd_lit":
+                if text(vals(v)[0]) in (":require", ":use", ":require-macros"):
+                    out.extend(n for x in vals(v)[1:] for n in libspecs(x))
+            elif v.type in ("read_cond_lit", "splicing_read_cond_lit"):
+                walk([x for x in vals(v) if x.type != "kwd_lit"])
+
+    walk(vals(ns_form)[2:])
+    return out
+
+
+def clj_files(tree):
+    """(path, ns, top-level forms) for every file that opens with an ns form."""
+    for path in tree.files(EXTS["clojure"]):
+        forms = [c for c in tree.parse("clojure", path).named_children if c.type == "list_lit"]
+        ns_form = next((f for f in forms if head(f) == "ns"), None)
+        if ns_form is not None and len(vals(ns_form)) > 1 and sym(vals(ns_form)[1]):
+            yield path, sym(vals(ns_form)[1]), ns_form, forms
+
+
+def clj_namespaces(tree):
+    ents, reqs = {}, []
+    for path, ns, ns_form, _ in clj_files(tree):
+        ents.setdefault(ns, {"id": ns, "kind": "namespace", "group": ns.rpartition(".")[0] or ns, "meta": {"file": path}})
+        reqs += [(ns, r) for r in ns_requires(ns_form)]
+    rels = {(a, b) for a, b in reqs if b in ents and a != b}
+    return list(ents.values()), [{"from": a, "to": b, "kind": "requires"} for a, b in rels]
+
+
+DEF_KINDS = {"def", "defn", "defmacro", "defmulti", "defprotocol", "defrecord", "deftype", "defonce"}
+
+
+def arglists(items):
+    """Parameter vectors of a defn/defmacro body (after name, docstring, attr-map)."""
+    items = [i for i in items if i.type not in ("str_lit", "map_lit")]
+    if items and items[0].type == "vec_lit":
+        return [squash(text(items[0]))]
+    return [squash(text(vals(i)[0])) for i in items if i.type == "list_lit" and vals(i) and vals(i)[0].type == "vec_lit"]
+
+
+def clj_public_api(tree):
+    ents = []
+    for path, ns, _, forms in clj_files(tree):
+        for f in forms:
+            kind, vs = head(f), vals(f)
+            if kind not in DEF_KINDS or len(vs) < 2 or vs[1].type != "sym_lit" or private(vs[1]):
+                continue
+            data = {}
+            if kind in ("defn", "defmacro"):
+                data["arglists"] = arglists(vs[2:])
+            elif kind == "defprotocol":
+                data["methods"] = {
+                    sym(vals(m)[0]): [squash(text(v)) for v in vals(m)[1:] if v.type == "vec_lit"]
+                    for m in vs[2:]
+                    if m.type == "list_lit" and vals(m) and vals(m)[0].type == "sym_lit"
+                }
+            elif kind in ("defrecord", "deftype") and len(vs) > 2:
+                data["fields"] = squash(text(vs[2]))
+            ents.append({"id": f"{ns}/{sym(vs[1])}", "kind": kind, "group": ns, "data": data, "meta": {"file": path}})
+    return ents, []
+
+
+# ── Rust ──────────────────────────────────────────────────────────────────────
+
+
+def rust_crates(tree):
+    """{crate_name: src_dir} for every Cargo package with a lib or main target, plus src/bin/* crates."""
+    crates = {}
+    for manifest in tree.files([".toml"]):
+        if Path(manifest).name != "Cargo.toml":
+            continue
+        try:
+            pkg = tomllib.loads((tree.root / manifest).read_text()).get("package", {}).get("name")
+        except tomllib.TOMLDecodeError:
+            continue
+        if not pkg:
+            continue
+        src = Path(manifest).parent / "src"
+        name = pkg.replace("-", "_")
+        if (tree.root / src / "lib.rs").is_file() or (tree.root / src / "main.rs").is_file():
+            crates[name] = src
+        if (tree.root / src / "bin").is_dir():
+            for b in sorted((tree.root / src / "bin").iterdir()):
+                if b.suffix == ".rs" or (b / "main.rs").is_file():
+                    crates[b.stem.replace("-", "_")] = src / "bin" / b.name
+    return crates
+
+
+def file_module(crates, path):
+    """Module path of a source file: src/a/b.rs → [crate, a, b]; None outside every crate."""
+    p, best = Path(path), None
+    for name, root in crates.items():
+        if root.suffix == ".rs":
+            if p == root:
+                return [name]
+        elif p.is_relative_to(root) and (best is None or len(root.parts) > len(best[1].parts)):
+            best = (name, root)
+    if best is None:
+        return None
+    name, root = best
+    rel = p.relative_to(root)
+    if root.name == "src" and rel.parts[0] == "bin":
+        return None
+    parts = list(rel.with_suffix("").parts)
+    if parts and parts[-1] in ("lib", "main", "mod"):
+        parts.pop()
+    return [name, *parts]
+
+
+def cfg_test(node):
+    sib = node.prev_named_sibling
+    while sib is not None and sib.type == "attribute_item":
+        if re.search(r"cfg\s*\(\s*test\s*\)", text(sib)):
+            return True
+        sib = sib.prev_named_sibling
+    return False
+
+
+def has_attr(node, name):
+    sib = node.prev_named_sibling
+    while sib is not None and sib.type == "attribute_item":
+        if squash(text(sib)) == f"#[{name}]":
+            return True
+        sib = sib.prev_named_sibling
+    return False
+
+
+def rust_modules_walk(tree):
+    """Yield (module path, items node) for every non-test module, inline ones included."""
+    crates = rust_crates(tree)
+    test_mods = set()
+    found = []
+    for path in tree.files(EXTS["rust"]):
+        mod = file_module(crates, path)
+        if mod is None:
+            continue
+        root = tree.parse("rust", path)
+        stack = [(mod, root)]
+        while stack:
+            m, node = stack.pop()
+            found.append((m, node, path))
+            for c in node.named_children:
+                if c.type == "mod_item":
+                    sub = [*m, text(c.child_by_field_name("name"))]
+                    if cfg_test(c):
+                        test_mods.add(tuple(sub))
+                    elif c.child_by_field_name("body") is not None:
+                        stack.append((sub, c.child_by_field_name("body")))
+    keep = lambda m: not any(tuple(m[:i]) in test_mods for i in range(1, len(m) + 1))
+    return crates, [(m, n, p) for m, n, p in found if keep(m)]
+
+
+def use_paths(node, prefix=()):
+    t = node.type
+    if t in ("identifier", "crate", "self", "super", "metavariable", "scoped_identifier"):
+        return [(*prefix, *[s.strip() for s in text(node).split("::") if s.strip()])]
+    if t == "use_as_clause":
+        return use_paths(node.child_by_field_name("path"), prefix)
+    if t == "use_wildcard":
+        return [p for c in node.named_children for p in use_paths(c, prefix)]
+    if t == "scoped_use_list":
+        path = node.child_by_field_name("path")
+        base = use_paths(path, prefix)[0] if path is not None else prefix
+        return use_paths(node.child_by_field_name("list"), base)
+    if t == "use_list":
+        return [p for c in node.named_children for p in use_paths(c, prefix)]
+    return []
+
+
+def code_paths(node):
+    """Paths named in a module's own code (use declarations and qualified paths), not its submodules'."""
+    out = []
+    stack = list(node.named_children)
+    while stack:
+        n = stack.pop()
+        if n.type == "mod_item":
+            continue
+        if n.type == "use_declaration":
+            out += use_paths(n.child_by_field_name("argument"))
+            continue
+        if n.type in ("scoped_identifier", "scoped_type_identifier") and n.parent.type not in (
+            "scoped_identifier",
+            "scoped_type_identifier",
+        ):
+            out.append(tuple(s.strip() for s in re.sub(r"<.*", "", text(n)).split("::") if s.strip()))
+            continue
+        stack.extend(n.named_children)
+    return out
+
+
+def resolve(module, path, crates, known):
+    if not path:
+        return None
+    if path[0] == "crate":
+        full = [module[0], *path[1:]]
+    elif path[0] in ("self", "super"):
+        full = list(module)
+        rest = list(path)
+        while rest and rest[0] in ("self", "super"):
+            if rest.pop(0) == "super":
+                if len(full) == 1:
+                    return None
+                full.pop()
+        full += rest
+    elif path[0] in crates:
+        full = list(path)
+    elif (*module, path[0]) in known:
+        full = [*module, *path]
+    else:
+        return None
+    for i in range(len(full), 0, -1):
+        if tuple(full[:i]) in known:
+            return "::".join(full[:i])
+    return None
+
+
+def rust_modules(tree):
+    crates, mods = rust_modules_walk(tree)
+    known = {tuple(m) for m, _, _ in mods}
+    ents, rels = {}, set()
+    for m, node, path in mods:
+        mid = "::".join(m)
+        ents.setdefault(mid, {"id": mid, "kind": "crate" if len(m) == 1 else "module", "group": m[0], "meta": {"file": path}})
+        for p in code_paths(node):
+            target = resolve(m, p, crates, known)
+            if target and target != mid:
+                rels.add((mid, target))
+    return list(ents.values()), [{"from": a, "to": b, "kind": "uses"} for a, b in rels]
+
+
+def signature(node, drop=("body",)):
+    """Node text without bodies, values and comments, whitespace squashed."""
+    cuts = []
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        for i, c in enumerate(n.children):
+            field = n.field_name_for_child(i)
+            private_field = c.type == "field_declaration" and n.parent is not None and n.parent.type in ("struct_item", "union_item") and not is_pub(c)
+            if private_field or c.type in ("line_comment", "block_comment") or (field in drop and n.type in ("function_item", "const_item", "static_item")):
+                cuts.append((c.start_byte, c.end_byte))
+            else:
+                stack.append(c)
+    src, start, out, pos = node.text, node.start_byte, [], 0
+    for a, b in sorted(cuts):
+        out.append(src[pos : a - start])
+        pos = b - start
+    out.append(src[pos:])
+    sig = squash(b"".join(out).decode("utf-8", "replace")).rstrip(" ;")
+    for pattern, repl in ((r"\(\s+", "("), (r",?\s+\)", ")"), (r",(\s*,)+", ","), (r"\{\s*,", "{"), (r",?\s*\}", " }")):
+        sig = re.sub(pattern, repl, sig)
+    return sig
+
+
+API_ITEMS = {
+    "function_item": "fn",
+    "struct_item": "struct",
+    "enum_item": "enum",
+    "union_item": "union",
+    "trait_item": "trait",
+    "type_item": "type",
+    "const_item": "const",
+    "static_item": "static",
+}
+
+
+def is_pub(node):
+    return any(c.type == "visibility_modifier" and text(c) == "pub" for c in node.named_children)
+
+
+def type_name(node):
+    return re.sub(r"<.*", "", squash(text(node))) if node is not None else "?"
+
+
+def rust_public_api(tree):
+    _, mods = rust_modules_walk(tree)
+    ents = []
+    for m, node, path in mods:
+        mid = "::".join(m)
+        for c in node.named_children:
+            item = None
+            if c.type in API_ITEMS and is_pub(c):
+                item = (f"{mid}::{text(c.child_by_field_name('name'))}", API_ITEMS[c.type], signature(c, ("body", "value")))
+            elif c.type == "macro_definition" and has_attr(c, "macro_export"):
+                item = (f"{m[0]}::{text(c.child_by_field_name('name'))}!", "macro", "")
+            elif c.type == "impl_item":
+                ty, trait = type_name(c.child_by_field_name("type")), c.child_by_field_name("trait")
+                if trait is not None:
+                    item = (f"{mid}::{ty}: {type_name(trait)}", "impl", signature(c.child_by_field_name("trait")))
+                else:
+                    body = c.child_by_field_name("body")
+                    for fn in body.named_children if body is not None else []:
+                        if fn.type == "function_item" and is_pub(fn):
+                            name = text(fn.child_by_field_name("name"))
+                            ents.append({"id": f"{mid}::{ty}::{name}", "kind": "method", "group": mid, "data": {"sig": signature(fn)}, "meta": {"file": path}})
+            if item:
+                iid, kind, sig = item
+                ents.append({"id": iid, "kind": kind, "group": mid, "data": {"sig": sig} if sig else {}, "meta": {"file": path}})
+    return ents, []
+
+
+# ── Aspects ───────────────────────────────────────────────────────────────────
+
+ASPECTS = {
+    "clj-namespaces": (clj_namespaces, "Clojure namespaces and which require which (in-repo namespaces only)"),
+    "clj-public-api": (clj_public_api, "Public vars per namespace, with arglists, protocol methods and record fields"),
+    "rust-modules": (rust_modules, "Rust crates and modules, and which module uses which (workspace-wide)"),
+    "rust-public-api": (rust_public_api, "Items declared plain `pub`, with signatures, plus trait impls and exported macros"),
+}
+
+
+def custom_extractor(repo, aspect):
+    p = repo / ".projections" / aspect / "extract"
+    return p if p.is_file() and os.access(p, os.X_OK) else None
+
+
+def extract(repo, aspect, rev):
+    tree = Tree(repo, rev)
+    try:
+        custom = custom_extractor(repo, aspect)
+        if custom:
+            env = {**os.environ, "PROJECTION": os.path.abspath(__file__), "PROJECTION_ROOT": str(tree.root)}
+            r = subprocess.run([str(custom), str(tree.root)], cwd=tree.root, env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                fail(f"{custom} failed:\n{r.stderr.strip()}")
+            try:
+                ex = json.loads(r.stdout)
+            except json.JSONDecodeError as e:
+                fail(f"{custom} did not print JSON: {e}")
+            ents, rels = ex.get("entities", []), ex.get("relationships", [])
+        elif aspect in ASPECTS:
+            ents, rels = ASPECTS[aspect][0](tree)
+        else:
+            fail(f"unknown aspect {aspect!r}; see `projection aspects`")
+    finally:
+        tree.close()
+    ents = sorted(({**e, "data": e.get("data", {})} for e in ents), key=lambda e: e["id"])
+    rels = sorted({(r["from"], r["to"], r.get("kind", "")): r for r in rels}.values(), key=lambda r: (r["from"], r["to"], r.get("kind", "")))
+    return {"aspect": aspect, "revision": rev or "working-tree", "entities": ents, "relationships": rels}
+
+
+# ── Compare ───────────────────────────────────────────────────────────────────
+
+
+def compare(before, after):
+    b = {e["id"]: e for e in before["entities"]}
+    a = {e["id"]: e for e in after["entities"]}
+    renamed = {}  # old id → new id, one-to-one only
+    for e in after["entities"]:
+        olds = [p for p in e.get("previousIds", []) if p in b and p not in a]
+        if e["id"] not in b and len(olds) == 1 and olds[0] not in renamed:
+            renamed[olds[0]] = e["id"]
+    same = lambda x, y: x.get("kind") == y.get("kind") and x.get("data", {}) == y.get("data", {})
+    ents = []
+    for i in sorted(set(a) | set(b) - set(renamed)):
+        if i in renamed.values():
+            old = next(k for k, v in renamed.items() if v == i)
+            ents.append({**a[i], "status": "renamed", "from": old, "before": b[old].get("data", {}), "after": a[i].get("data", {})})
+        elif i not in b:
+            ents.append({**a[i], "status": "added"})
+        elif i not in a:
+            ents.append({**b[i], "status": "removed"})
+        elif same(b[i], a[i]):
+            ents.append({**a[i], "status": "unchanged"})
+        else:
+            ents.append({**a[i], "status": "modified", "before": b[i].get("data", {}), "after": a[i].get("data", {}), "kindBefore": b[i].get("kind")})
+    key = lambda r: (renamed.get(r["from"], r["from"]), renamed.get(r["to"], r["to"]), r.get("kind", ""))
+    rb = {key(r): r for r in before["relationships"]}
+    ra = {(r["from"], r["to"], r.get("kind", "")): r for r in after["relationships"]}
+    rels = [
+        {"from": k[0], "to": k[1], "kind": k[2], "status": "added" if k not in rb else "removed" if k not in ra else "unchanged"}
+        for k in sorted(set(ra) | set(rb))
+    ]
+    count = lambda xs, s: sum(1 for x in xs if x["status"] == s)
+    summary = {s: count(ents, s) for s in ("added", "removed", "modified", "renamed")}
+    summary["relationships"] = {s: count(rels, s) for s in ("added", "removed")}
+    return {
+        "aspect": after.get("aspect") or before.get("aspect"),
+        "before": before.get("revision"),
+        "after": after.get("revision"),
+        "summary": summary,
+        "entities": ents,
+        "relationships": rels,
+    }
+
+
+# ── Render ────────────────────────────────────────────────────────────────────
+
+STYLE = {
+    "added": "fill:#dcfce7,stroke:#16a34a,color:#14532d",
+    "removed": "fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-dasharray:4 3",
+    "modified": "fill:#fef3c7,stroke:#d97706,color:#78350f",
+    "renamed": "fill:#e0e7ff,stroke:#4f46e5,color:#312e81",
+}
+EDGE = {"added": "stroke:#16a34a,stroke-width:2px", "removed": "stroke:#dc2626,stroke-dasharray:4 3"}
+
+
+def label(s):
+    return s.replace('"', "#quot;")
+
+
+def visible(doc, show_all):
+    """A comparison shows its changes and what they touch; an extraction shows everything."""
+    ents, rels = doc["entities"], doc["relationships"]
+    if show_all or "summary" not in doc:
+        return ents, rels
+    changed = lambda x: x.get("status", "unchanged") != "unchanged"
+    ids = {e["id"] for e in ents if changed(e)}
+    ids |= {i for r in rels if changed(r) for i in (r["from"], r["to"])}
+    return [e for e in ents if e["id"] in ids], [r for r in rels if r["from"] in ids and r["to"] in ids]
+
+
+def mermaid(doc, show_all):
+    ents, rels = visible(doc, show_all)
+    nid = {e["id"]: f"n{i}" for i, e in enumerate(ents)}
+    lines = ["flowchart LR"]
+    groups = {}
+    for e in ents:
+        groups.setdefault(e.get("group", ""), []).append(e)
+    for gi, (g, es) in enumerate(sorted(groups.items())):
+        indent = "    " if g and len(groups) > 1 else "  "
+        if indent == "    ":
+            lines.append(f'  subgraph g{gi}["{label(g)}"]')
+        for e in es:
+            text_ = e["id"] if e.get("status") != "renamed" else f"{e['from']} → {e['id']}"
+            if g and len(groups) > 1 and text_.startswith(g) and text_ != g:
+                text_ = text_[len(g) :].lstrip(".:/") or text_
+            lines.append(f'{indent}{nid[e["id"]]}["{label(text_)}"]')
+        if indent == "    ":
+            lines.append("  end")
+    styles = []
+    for i, r in enumerate(r for r in rels if r["from"] in nid and r["to"] in nid):
+        arrow = "-.->" if r.get("status") == "removed" else "==>" if r.get("status") == "added" else "-->"
+        lines.append(f"  {nid[r['from']]} {arrow} {nid[r['to']]}")
+        if r.get("status") in EDGE:
+            styles.append(f"  linkStyle {i} {EDGE[r['status']]}")
+    lines += styles
+    for s, css in STYLE.items():
+        members = [nid[e["id"]] for e in ents if e.get("status") == s]
+        if members:
+            lines += [f"  classDef {s} {css}", f"  class {','.join(members)} {s}"]
+    return "\n".join(lines) + "\n"
+
+
+def fmt_data(d):
+    return "; ".join(f"{k}: {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v}" for k, v in d.items())
+
+
+def markdown(doc, show_all):
+    out = []
+    if "summary" in doc:
+        s = doc["summary"]
+        r = s["relationships"]
+        out.append(
+            f"## {doc['aspect']}: {doc['before']} → {doc['after']}\n\n"
+            f"{s['added']} added, {s['removed']} removed, {s['modified']} modified, {s['renamed']} renamed; "
+            f"relationships +{r['added']} −{r['removed']}\n"
+        )
+        for status in ("removed", "added", "modified", "renamed"):
+            es = [e for e in doc["entities"] if e["status"] == status]
+            if not es:
+                continue
+            out.append(f"### {status.capitalize()}\n")
+            for e in es:
+                if status == "renamed":
+                    out.append(f"- `{e['from']}` → `{e['id']}` ({e['kind']})")
+                elif status == "modified":
+                    out.append(f"- `{e['id']}` ({e['kind']})")
+                    if e.get("kindBefore") != e["kind"]:
+                        out.append(f"  - kind: `{e.get('kindBefore')}` → `{e['kind']}`")
+                    b, a = e.get("before", {}), e.get("after", {})
+                    for k in sorted(set(a) | set(b)):
+                        if a.get(k) != b.get(k):
+                            out.append(f"  - {k}: `{json.dumps(b.get(k), ensure_ascii=False)}` → `{json.dumps(a.get(k), ensure_ascii=False)}`")
+                else:
+                    d = fmt_data(e.get("data", {}))
+                    out.append(f"- `{e['id']}` ({e['kind']})" + (f" — `{d}`" if d else ""))
+            out.append("")
+        rs = [r for r in doc["relationships"] if r["status"] != "unchanged"]
+        if rs:
+            out.append("### Relationships\n")
+            out += [f"- {'+' if r['status'] == 'added' else '−'} `{r['from']}` → `{r['to']}` ({r['kind']})" for r in rs]
+            out.append("")
+        if show_all:
+            out.append("### Unchanged\n")
+            out += [f"- `{e['id']}` ({e['kind']})" for e in doc["entities"] if e["status"] == "unchanged"]
+        return "\n".join(out).rstrip() + "\n"
+    out.append(f"## {doc['aspect']} @ {doc.get('revision', '?')}\n")
+    deps = {}
+    for r in doc["relationships"]:
+        deps.setdefault(r["from"], []).append(r["to"])
+    groups = {}
+    for e in doc["entities"]:
+        groups.setdefault(e.get("group", ""), []).append(e)
+    for g, es in sorted(groups.items()):
+        if len(groups) > 1:
+            out.append(f"### {g}\n")
+        for e in es:
+            d = fmt_data(e.get("data", {}))
+            out.append(f"- `{e['id']}` ({e['kind']})" + (f" — `{d}`" if d else ""))
+            if e["id"] in deps:
+                out.append(f"  - → {', '.join(f'`{t}`' for t in deps[e['id']])}")
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+# ── Query ─────────────────────────────────────────────────────────────────────
+
+
+def query(repo, lang, qfile, exts):
+    try:
+        q = Query(get_language(lang), Path(qfile).read_text())
+    except Exception as e:  # noqa: BLE001 — tree-sitter raises several kinds for bad queries
+        fail(f"query: {e}")
+    tree = Tree(Path(os.environ.get("PROJECTION_ROOT", repo)))
+    for path in tree.files(exts):
+        for pattern, caps in QueryCursor(q).matches(tree.parse(lang, path)):
+            first = min((n for ns in caps.values() for n in ns), key=lambda n: n.start_byte)
+            print(
+                json.dumps(
+                    {
+                        "file": path,
+                        "line": first.start_point[0] + 1,
+                        "pattern": pattern,
+                        "captures": {k: [text(n) for n in ns] for k, ns in caps.items()},
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+
+# ── CLI ───────────────────────────────────────────────────────────────────────
+
+
+def load(path):
+    try:
+        return json.loads(sys.stdin.read() if path in (None, "-") else Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        fail(f"cannot read {path or 'stdin'}: {e}")
+
+
+def emit(doc):
+    print(json.dumps(doc, indent=2, ensure_ascii=False))
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    ap = argparse.ArgumentParser(prog="projection", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("aspects")
+    p.add_argument("--repo")
+    p = sub.add_parser("extract")
+    p.add_argument("aspect")
+    p.add_argument("rev", nargs="?")
+    p.add_argument("--repo")
+    p = sub.add_parser("compare")
+    p.add_argument("aspect")
+    p.add_argument("range", nargs="?")
+    p.add_argument("--before")
+    p.add_argument("--after")
+    p.add_argument("--repo")
+    p = sub.add_parser("render")
+    p.add_argument("file", nargs="?")
+    p.add_argument("--format", choices=["auto", "mermaid", "markdown"], default="auto")
+    p.add_argument("--all", action="store_true")
+    p = sub.add_parser("query")
+    p.add_argument("lang")
+    p.add_argument("query")
+    p.add_argument("--ext")
+    p.add_argument("--repo")
+    a = ap.parse_args()
+
+    if a.cmd == "aspects":
+        repo = repo_root(a.repo)
+        for name, (_, desc) in ASPECTS.items():
+            print(f"{name}\t{desc}")
+        for d in sorted((repo / ".projections").glob("*/")):
+            if custom_extractor(repo, d.name):
+                print(f"{d.name}\t(repo) .projections/{d.name}/extract")
+    elif a.cmd == "extract":
+        emit(extract(repo_root(a.repo), a.aspect, a.rev))
+    elif a.cmd == "compare":
+        repo = repo_root(a.repo)
+        if a.before or a.after:
+            if a.range:
+                fail("give a RANGE or --before/--after, not both")
+            before = load(a.before) if a.before else extract(repo, a.aspect, None)
+            after = load(a.after) if a.after else extract(repo, a.aspect, None)
+        else:
+            rb, ra = resolve_range(repo, a.range)
+            before, after = extract(repo, a.aspect, rb), extract(repo, a.aspect, ra)
+        emit(compare(before, after))
+    elif a.cmd == "render":
+        doc = load(a.file)
+        fmt = a.format
+        if fmt == "auto":
+            fmt = "mermaid" if doc.get("relationships") else "markdown"
+        sys.stdout.write(mermaid(doc, a.all) if fmt == "mermaid" else markdown(doc, a.all))
+    elif a.cmd == "query":
+        exts = a.ext.split(",") if a.ext else EXTS.get(a.lang)
+        if not exts:
+            fail(f"no default extensions for {a.lang}; pass --ext")
+        query(repo_root(a.repo), a.lang, a.query, exts)
+
+
+if __name__ == "__main__":
+    main()
