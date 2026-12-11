@@ -24,6 +24,7 @@ clang-format = "latest"
 pnpm = "latest"
 "npm:@mermaid-js/mermaid-cli" = "latest"
 zoxide = "latest"
+uv = "latest"
 
 [settings.ruby]
 compile = false

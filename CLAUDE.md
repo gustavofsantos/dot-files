@@ -129,6 +129,23 @@ The engine writes `.claude-plugin/types/` into a loaded mod, with its own `.giti
 |---|---|
 | `mermaid-render` | Draws ` ```mermaid ` blocks in Claude's replies as images inline in the terminal (kitty graphics protocol), rendered once by `mmdc` (mise `npm:@mermaid-js/mermaid-cli`) into `~/.cache/claude-mermaid/`. `source`/`expand` buttons under each diagram. `/mermaid` reopens the expanded pane. Options are in its `README.md` |
 
+## Projections (`projection` skill)
+
+`.agents/skills/projection/scripts/projection` is a small take on GitHub Next's
+[Projections](https://github.com/githubnext/projections). It extracts one aspect of a repository
+into JSON with tree-sitter, compares two extractions by entity id, and renders the result as
+Mermaid (piped into `pele`) or Markdown. It is a single-file `uv run --script` (`uv` is in mise).
+Its pinned dependencies (`tree-sitter`, `tree-sitter-language-pack`, grammars bundled) are
+installed into uv's cache on first run. The comparison ranges follow git: `A...` means the
+merge-base against the working tree.
+
+- Built-in aspects: `clj-namespaces`, `clj-public-api`, `rust-modules`, `rust-public-api`.
+- A repository adds its own aspects as executables at `.projections/<aspect>/extract`, usually
+  built on `projection query <lang> <q.scm>`. The contract is in the skill's
+  `references/aspects.md`.
+
+Tests: `bats .agents/skills/projection/scripts/projection_test.bats` (needs network once).
+
 ## Mermaid rendering (`pele`)
 
 `bin/pele` is a single-file Bun shim over [Pele](https://github.com/obsidianmd/pele) that
