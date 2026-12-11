@@ -1,87 +1,96 @@
 ---
 name: projection
 description: >
-  Show a repository's structure (Clojure namespaces and public vars, Rust modules and pub API,
-  or a repo-defined aspect) as a diagram or list for one revision or for what changed between
-  two, extracted with tree-sitter. Use on "projection", "show the namespace/module graph", "what
-  changed structurally / in the API on this branch", or to plan a structure and then check the
-  code against it.
+  Review a change at the level of its structure instead of its lines: an interactive HTML page
+  that shows which Clojure functions or Rust items changed, what each change means to callers
+  (breaking, additive, behavior), what depends on them, and the order to read them in. Built
+  with tree-sitter. Use on "projection", "review this branch structurally", "show what changed
+  without the code", or to plan a structure and then check the code against it.
 ---
 
 # Projection
 
-A projection is one aspect of a system extracted from the code into JSON, so it can be drawn
-and compared without reading the code itself. There are three steps:
-
-- **extract**: tree-sitter reads one revision and produces an extraction.
-- **compare**: matches two extractions by entity id.
-- **render**: draws the result as Mermaid, or as Markdown when the aspect has no relationships.
+A projection extracts one aspect of a system from the code into JSON. Two extractions are
+compared by entity id, and every change gets a verdict that says what it means to callers.
+The result is an HTML page where you can see what changed and judge it without reading the
+diff.
 
 ```bash
 P="$HOME/.agents/skills/projection/scripts/projection"
-"$P" aspects                                   # built-ins, plus this repo's .projections/*
-"$P" extract clj-namespaces | "$P" render      # working tree, uncommitted work included
-"$P" compare clj-public-api main... | "$P" render --format markdown
-"$P" compare rust-modules main...HEAD | "$P" render | pele -o /tmp/modules.png --width 1600
+"$P" review --open                          # default branch's merge-base → working tree
+"$P" review main...feature -o /tmp/r.html   # a branch from its merge-base
+"$P" review HEAD~1..HEAD --aspect clj-calls
 ```
 
-`compare` takes a RANGE:
+`review` writes one self-contained file to `$TMPDIR/projection-<repo>.html` (or `-o`) and
+prints its path; `--open` also opens it. The file embeds its libraries, so it works offline
+and can be shared as is. It holds one tab per aspect that applies to the repository:
 
-- `A...` compares the merge-base of A and HEAD with the working tree. Use it to review the
-  current branch.
-- `A...B` compares from the merge-base of A and B.
-- `A..B` compares the two revisions as they are.
-- `A` alone compares A with the working tree.
+| Aspect | Entities, and what links them |
+|---|---|
+| `clj-calls` | Every var and defmethod, linked by calls, with `:as` and `:refer` resolved. This is the one for day-to-day changes |
+| `clj-public-api` | Public vars, with arglists, protocol methods and record fields |
+| `clj-namespaces` | In-repo namespaces, linked by requires |
+| `rust-public-api` | Items declared plain `pub`, with signatures, plus trait impls |
+| `rust-modules` | Crates and modules, linked by uses |
 
-To compare saved extractions instead, pass `--before FILE` and/or `--after FILE`. A side left
-out is the working tree. The script needs `uv`. On its first run, `uv` installs tree-sitter
-and the grammars.
+Repositories can add their own aspects under `.projections/` (`references/aspects.md`).
+`--editor 'zed://file/{file}:{line}'` (or `$PROJECTION_EDITOR_URL`) turns each location into
+a link. The script needs `uv`; on its first run, `uv` installs tree-sitter and the grammars.
+
+## The page
+
+- **Left column.** The changes in reading order, removals first and then dependencies
+  before their callers, each with its verdict:
+  - `breaking`: some caller can break.
+  - `additive`: new surface.
+  - `behavior`: same signature, new body.
+  - `compatible`: nothing changes for callers.
+
+  The verdict chips filter the list, and `j`/`k` steps through it.
+- **Graph.** You can zoom, pan, click and search (`/`).
+  - The context control shows what changed alone, with 1 or 2 hops of neighbours, or all of
+    it (`1`–`4`).
+  - Double-click or `Enter` expands a node's neighbours.
+- **Details panel.** It shows:
+  - the shape before and after (arglists, signature);
+  - callers and callees, which you can click through;
+  - the location;
+  - the code diff of that one definition, collapsed by default.
 
 ## Steps
 
-1. **Pick the aspect** that answers the question:
-   - `clj-namespaces`: which in-repo namespaces require which.
-   - `clj-public-api`: public vars with arglists, protocol methods and record fields.
-   - `rust-modules`: crates and modules, and which module uses which.
-   - `rust-public-api`: items declared plain `pub`, with signatures, plus trait impls.
-
-   If none of these fits and the question will come up again, write a repo aspect
-   (`references/aspects.md`). If it is a one-off, answer it directly.
-2. **Run it.**
-   - To review a change, use `compare` from the merge-base, never from the tip of `main`.
-   - To understand code as it stands, use `extract`.
-   - If a graph is too big to read, narrow the question rather than cutting nodes by hand.
-     A comparison already shows only the changes and what they touch; `--all` shows
-     everything.
-3. **Show it.**
-   - Render the Mermaid to an image with `pele` when the reader is a person, or keep it as
-     text when it feeds back into your own work.
-   - Lead with the summary line, then the diagram or list.
-   - Name what the picture means for the change. For example, "`app.core` no longer depends
-     on `app.db`; billing sits in between now", or "`handler` gained a required arg: every
-     caller breaks".
-   - Leave out unchanged entities unless the question is about them.
+1. **Run `review`** with the range the user means. To review a branch, compare from its
+   merge-base (`A...`), never from the tip of `main`. When the user is a person, open the
+   page or give them its path.
+2. **Lead with the verdicts.** Explain what the change does to the system's shape, before
+   anything else:
+   - each `breaking` change, and who calls the changed entity;
+   - what was added and where it hangs;
+   - which bodies changed underneath callers that did not change.
+   - Name the entity, for example "`app.db/q` lost its 1-arg arity, and `app.core/handler`
+     still calls it that way". If the code contradicts a verdict, say so.
+3. **Narrow when a tab is noisy.** Pass `--aspect`, or a shorter range. Use `extract`,
+   `compare` and `render --format markdown` when the result feeds back into your own work
+   rather than to a person.
 4. **Plan, then verify** (optional):
-   - Extract the current state to a file and edit it into the structure you intend: add and
-     remove entities and relationships, and give a renamed entity `previousIds`. This file is
-     the plan.
-   - Once the code is written, run `compare ASPECT --before plan.json`. If no changes are
-     left, the code matches the plan. Anything that remains is either unfinished work or a
-     deliberate departure from the plan, so say which.
-   - Keep a plan that must outlive the session in the vault's `artifacts/`. Otherwise keep it
-     in `/tmp`.
+   - Run `extract ASPECT > plan.json` and edit the JSON into the structure you intend. Give a
+     renamed entity `previousIds`.
+   - Once the code is written, run `compare ASPECT --before plan.json`, then
+     `view comparison.json --open`.
+   - If no changes are left, the code matches the plan. Anything that remains is either
+     unfinished work or a deliberate departure from the plan, so say which.
+   - Keep a plan that must outlive the session in the vault's `artifacts/`.
 
-## Reading the output
+## Limits
 
-- **Mermaid styles**:
-  - Added entities are green, removed ones are red and dashed, modified ones are amber, and
-    renamed ones are indigo.
-  - Added relationships are thick green, removed ones are dashed red.
-- **Ids carry identity.** An entity whose id changes counts as removed plus added, unless the
-  newer extraction lists the old id in `previousIds`.
-- **What counts as modified.** An entity is modified when its `kind` or `data` changes.
-  `meta` (file, line) never counts.
-- **What the aspects see.** They read syntax only, not types or macro expansion:
-  - `rust-public-api` lists items declared `pub`, even inside private modules.
-  - `clj-namespaces` drops requires of namespaces that are not in the repo (libraries).
-  - Top-level forms behind reader conditionals are not read as public vars.
+The aspects read syntax only, not types or macro expansion:
+
+- **Calls.** `clj-calls` resolves symbols through `ns` aliases and refers, so a local binding
+  that shadows a var's name still counts as a call. A function generated by a macro other
+  than the `def*` forms is not seen.
+- **Verdicts on arity.** A Clojure verdict compares arities, not argument meaning, so swapping
+  two parameters is `behavior`.
+- **Rust visibility.** Rust items count as public by their own `pub`, even inside a private
+  module.
+- **No Rust call graph yet.** Rust has no call-level aspect yet.

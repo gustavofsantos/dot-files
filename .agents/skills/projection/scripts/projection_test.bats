@@ -87,7 +87,8 @@ app.http.server -> app.util" ]
   sed -i.bak 's/(defn handler "doc" \[req\]/(defn handler "doc" [req opts]/' src/app/core.clj
   out=$("$SCRIPT" compare clj-public-api)
   [ "$(echo "$out" | jq -r '.entities[] | select(.status == "modified") | .id')" = "app.core/handler" ]
-  [ "$(echo "$out" | jq -c '.summary')" = '{"added":0,"removed":0,"modified":1,"renamed":0,"relationships":{"added":0,"removed":0}}' ]
+  [ "$(echo "$out" | jq -c '.summary | del(.verdicts)')" = '{"added":0,"removed":0,"modified":1,"renamed":0,"relationships":{"added":0,"removed":0}}' ]
+  [ "$(echo "$out" | jq -r '.entities[] | select(.status == "modified") | "\(.verdict): \(.reason)"')" = "breaking: no longer takes 1 arg(s)" ]
 }
 
 # ── Rust ───────────────────────────────────────────────────────────────────────
@@ -140,7 +141,7 @@ my_core::db::conn -> my_core::util" ]
   jq '(.entities[] | select(.id == "app.util")) |= (.id = "app.time" | .previousIds = ["app.util"])
       | (.relationships[] | select(.to == "app.util")) |= (.to = "app.time")' before.json > after.json
   out=$("$SCRIPT" compare clj-namespaces --before before.json --after after.json)
-  [ "$(echo "$out" | jq -c '.summary')" = '{"added":0,"removed":0,"modified":0,"renamed":1,"relationships":{"added":0,"removed":0}}' ]
+  [ "$(echo "$out" | jq -c '.summary | del(.verdicts)')" = '{"added":0,"removed":0,"modified":0,"renamed":1,"relationships":{"added":0,"removed":0}}' ]
 }
 
 @test "an unknown revision fails with git's reason and exit 2" {
@@ -189,4 +190,61 @@ EOF
   [ "$("$SCRIPT" aspects | grep -c '^multimethods')" -eq 1 ]
   [ "$("$SCRIPT" extract multimethods HEAD | ids)" = "h :a" ]
   [ "$("$SCRIPT" compare multimethods HEAD | jq -r '.entities[] | select(.status == "added") | .id')" = "h :b" ]
+}
+
+# ── Calls and verdicts ─────────────────────────────────────────────────────────
+
+@test "calls resolve :as aliases, :refer and same-namespace names, and skip #_ forms" {
+  cat > src/app/core.clj <<'CLJ'
+(ns app.core
+  (:require [app.db :as db]
+            [app.util :refer [now]]))
+(defn- helper [x] #_(app.http.server/start 1) x)
+(defn handler "doc" [req] (db/q (helper req)) (now))
+CLJ
+  run bash -c "'$SCRIPT' extract clj-calls | jq -r '.relationships[] | \"\(.from) -> \(.to)\"'"
+  [ "$output" = "app.core/handler -> app.core/helper
+app.core/handler -> app.db/q
+app.core/handler -> app.util/now" ]
+}
+
+@test "a defmethod of another namespace's multimethod is named after that multimethod" {
+  printf '(ns app.ev)\n(defmulti handle :t)\n' > src/app/ev.clj
+  printf '(ns app.ev-impl (:require [app.ev :as ev]))\n(defmethod ev/handle :paid [e] e)\n' > src/app/ev_impl.clj
+  out=$("$SCRIPT" extract clj-calls)
+  [ "$(echo "$out" | jq -r '.entities[] | select(.kind == "defmethod") | "\(.id) \(.group)"')" = "app.ev/handle :paid app.ev-impl" ]
+  [ "$(echo "$out" | jq -r '.relationships[] | select(.kind == "implements") | .to')" = "app.ev/handle" ]
+}
+
+@test "verdicts: a lost arity breaks, a new arity adds, a new body is behavior" {
+  sed -i.bak 's/(defn q (\[sql\] sql) (\[sql opts\] sql))/(defn q [sql opts] sql)/' src/app/db.cljc
+  sed -i.bak 's/(defn start \[port\] port)/(defn start ([port] port) ([port host] port))/' src/app/http/server.clj
+  sed -i.bak 's/(defn now \[\] 1)/(defn now [] 2)/' src/app/util.clj
+  out=$("$SCRIPT" compare clj-calls)
+  v() { echo "$out" | jq -r --arg id "$1" '.entities[] | select(.id == $id) | "\(.verdict): \(.reason)"'; }
+  [ "$(v app.db/q)" = "breaking: no longer takes 1 arg(s)" ]
+  [ "$(v app.http.server/start)" = "additive: now also takes 2 arg(s)" ]
+  [ "$(v app.util/now)" = "behavior: body changed" ]
+}
+
+@test "the reading order puts a changed function before the changed functions that call it" {
+  sed -i.bak 's/(defn handler "doc" \[req\] (db\/q req))/(defn handler "doc" [req] (db\/q req 1))/' src/app/core.clj
+  sed -i.bak 's/(defn q (\[sql\] sql)/(defn q ([sql] (str sql))/' src/app/db.cljc
+  [ "$("$SCRIPT" compare clj-calls | jq -c '.order')" = '["app.db/q","app.core/handler"]' ]
+}
+
+# ── Review page ────────────────────────────────────────────────────────────────
+
+@test "review writes one self-contained page with every applicable aspect" {
+  echo '(defn extra [] "</script><b>")' >> src/app/util.clj
+  run "$SCRIPT" review HEAD -o "$REPO/review.html"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$REPO/review.html" ]
+  page=$(cat review.html)
+  [[ "$page" == *"cytoscape"* ]]
+  [[ "$page" != *'src="http'* ]]
+  [ "$(grep -c '</script><b>' review.html)" -eq 0 ]
+  data=$(sed -n 's|.*<script id="data" type="application/json">\(.*\)</script>.*|\1|p' review.html)
+  [ "$(echo "$data" | jq -r '[.docs[].aspect] | join(" ")')" = "clj-calls clj-public-api clj-namespaces rust-modules rust-public-api" ]
+  [ "$(echo "$data" | jq -r '.range')" = "HEAD + working tree" ]
 }
