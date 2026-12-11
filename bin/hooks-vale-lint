@@ -49,16 +49,17 @@ cwd=$(printf '%s' "$input" | jq -r 'if (.cwd | type) == "string" and (.cwd | len
 [ -n "$cwd" ] || exit 0
 cd "$cwd" 2>/dev/null || exit 0
 
-declare -a files=()
-declare -A seen_files=()
+# Stays compatible with macOS's /bin/bash 3.2, which hooks get from
+# `env bash`: no associative arrays and no ${var,,}.
+files=()
 
 add_file() {
-  local candidate="$1"
+  local candidate="$1" existing
   [ -n "$candidate" ] || return 0
-  if [[ -z "${seen_files["$candidate"]+present}" ]]; then
-    files+=("$candidate")
-    seen_files["$candidate"]=1
-  fi
+  for existing in ${files[@]+"${files[@]}"}; do
+    [ "$existing" = "$candidate" ] && return 0
+  done
+  files+=("$candidate")
 }
 
 file=$(printf '%s' "$input" | jq -r '
@@ -89,7 +90,7 @@ fi
 
 messages=()
 for file in "${files[@]}"; do
-  case "${file,,}" in
+  case "$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')" in
     *.md|*.markdown) ;;
     *) continue ;;
   esac
