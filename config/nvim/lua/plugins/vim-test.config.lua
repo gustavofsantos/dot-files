@@ -13,7 +13,12 @@ _G.custom_testf = function(cmd)
   local repo_root = vim.fn.getcwd()
   local relative_file = vim.fn.expand("%")
 
-  return "source ~/.zhelpers && testf " .. repo_root .. " " .. relative_file
+  -- testf lives in ~/.zhelpers (zsh). Calling zsh explicitly keeps this working
+  -- whether the runner pane's shell is zsh or fish.
+  return "zsh -c 'source ~/.zhelpers && testf \"$@\"' testf "
+    .. vim.fn.shellescape(repo_root)
+    .. " "
+    .. vim.fn.shellescape(relative_file)
 end
 
 -- vim.cmd([[let test#javascript#playwright#options = "--headed --retries 0 --workers 1"]])

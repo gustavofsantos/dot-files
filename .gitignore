@@ -7,3 +7,7 @@ __pycache__/
 
 .DS_Store
 config/zed/prompts/
+
+# fish writes universal variables (fish_variables) next to its config,
+# which is this repo through the ~/.config/fish link
+config/fish/fish_variables

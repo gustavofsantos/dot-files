@@ -19,7 +19,7 @@ make help           # every target
 | Script | What it does |
 |--------|--------------|
 | `link-home-files.sh` | Symlinks dotfiles (`.zshrc`, `.gitconfig`, etc.) into `$HOME` |
-| `create-local-files.sh` | Touches `~/.gitconfig.local` and `~/.zshlocal` if missing |
+| `create-local-files.sh` | Touches `~/.gitconfig.local`, `~/.zshlocal` and `~/.fishlocal` if missing |
 | `init-engineering-repo.sh` | Idempotently `git init`s `~/engineering`, writes its `.gitignore`, seeds the first commit |
 | `link-bin-files.sh` | Symlinks every file in `bin/` into `~/.bin/` (hook scripts live there too, prefixed `hooks-*`) |
 | `link-xdg-config.sh` | Symlinks each subdir of `config/` into `~/.config/` |
@@ -31,7 +31,8 @@ Re-running `setup.sh` is idempotent (`ln -sf`).
 ## Local overrides (never committed)
 
 - `~/.gitconfig.local` — git `[user] email` and any machine-specific git config
-- `~/.zshlocal` — sourced at the end of `.zprofile`; machine-specific env vars, aliases, secrets
+- `~/.zshlocal` — sourced at the end of `.zshrc`; machine-specific env vars, aliases, secrets
+- `~/.fishlocal` — the same for fish, sourced at the end of `config/fish/config.fish` (fish syntax)
 
 ## Directory layout
 
@@ -51,9 +52,23 @@ Re-running `setup.sh` is idempotent (`ln -sf`).
 - `.claude/mods/` — Claude Code mods (function-hook plugins), one directory each, linked into `~/.claude/mods/` by `install-agents.sh` and loaded through `CLAUDE_CODE_PLUGIN_DIRS` (see "Mods")
 - `.cursor/rules/`, `.cursor/hooks.json` — Cursor-only rules and hooks, kept here but not installed
 - `test_bin/` — bats tests for `bin/` scripts, one `<script>.bats` per script
-- `config/` — XDG config dirs: `nvim/`, `doom/`, `ghostty/`, `bat/`, `lazygit/`, `mise/`, `zed/`, `wezterm/`, `tmux/`, `sheldon/`, `starship.toml`, `vale/`
+- `config/` — XDG config dirs: `nvim/`, `doom/`, `ghostty/`, `bat/`, `lazygit/`, `mise/`, `zed/`, `wezterm/`, `tmux/`, `fish/`, `sheldon/`, `starship.toml`, `vale/`
 - `.claude/settings.json` — hand-maintained Claude Code settings (`permissions`/`env` (incl. `CLAUDE_CODE_PLUGIN_DIRS`)/`statusLine`/`theme`/`defaultMode`/`teammateMode`), merged into the global `~/.claude/settings.json` on install
 - `.codex/` — `hooks.json`, merged into Codex's global hooks file on install
+
+## Shell: fish (migrating from zsh)
+
+`config/fish/` mirrors the zsh files and is linked to `~/.config/fish` by `link-xdg-config.sh`:
+
+| zsh | fish |
+|---|---|
+| `.zshenv` | `conf.d/env.fish`: env vars and PATH (`fish_add_path --path`, so nothing goes to universal variables) |
+| `.zshrc` | `config.fish`: brew, mise (`activate`, shims when non-interactive), zoxide, starship, `but` completions, vi keys, aliases/abbreviations, `~/.fishlocal` |
+| `.zshrc` functions/aliases | `functions/` (autoloaded): `GO`, `gogh`, `testf` (runs `~/.zhelpers` through zsh), `sdk` (SDKMAN through bash, keeps its PATH/`*_HOME`), `posix_source` (loads a POSIX `export` file such as `~/.local_envs`), `fish_user_key_bindings` (fzf, Ctrl-D never exits) |
+
+Plain shorthands are abbreviations; aliases that shadow a command (`ls`, `vim`, `emacs`, `em`) stay
+aliases. zsh-autosuggestions, syntax highlighting, the completion menu and AUTOCD are fish built-ins.
+`fish_variables` is gitignored. vim-test's `custom_testf` calls `zsh -c` so it works from either shell.
 
 ## Skills
 

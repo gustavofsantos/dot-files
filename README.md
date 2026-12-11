@@ -20,9 +20,10 @@ scripts).
   [user]
       email = <email>
   ```
-- `~/.zshlocal` — sourced at the end of `.zprofile`; machine-specific env vars, aliases, secrets.
+- `~/.zshlocal` — sourced at the end of `.zshrc`; machine-specific env vars, aliases, secrets.
+- `~/.fishlocal` — the fish counterpart, sourced at the end of `config/fish/config.fish`.
 
-Both are created empty by `setup.sh` if missing.
+All are created empty by `setup.sh` if missing.
 
 ## Agent config
 
