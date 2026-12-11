@@ -131,18 +131,26 @@ The engine writes `.claude-plugin/types/` into a loaded mod, with its own `.giti
 
 ## Projections (`projection` skill)
 
-`.agents/skills/projection/scripts/projection` is a small take on GitHub Next's
-[Projections](https://github.com/githubnext/projections). It extracts one aspect of a repository
-into JSON with tree-sitter, compares two extractions by entity id, and renders the result as
-Mermaid (piped into `pele`) or Markdown. It is a single-file `uv run --script` (`uv` is in mise).
-Its pinned dependencies (`tree-sitter`, `tree-sitter-language-pack`, grammars bundled) are
-installed into uv's cache on first run. The comparison ranges follow git: `A...` means the
-merge-base against the working tree.
+`.agents/skills/projection/` is a take on GitHub Next's
+[Projections](https://github.com/githubnext/projections): review a change by its structure
+instead of its lines. `scripts/projection` is a single-file `uv run --script` (`uv` is in mise)
+with pinned `tree-sitter` and `tree-sitter-language-pack` (grammars bundled), installed into
+uv's cache on first run. It extracts an aspect of a revision into JSON, compares two
+extractions by entity id, gives each change a verdict (`breaking`/`additive`/`behavior`/
+`compatible`) and a reading order, and renders the result.
 
-- Built-in aspects: `clj-namespaces`, `clj-public-api`, `rust-modules`, `rust-public-api`.
+- `projection review [RANGE] [--open]` is the main entry. It compares every applicable aspect
+  and writes one self-contained HTML page (`assets/viewer.html`) with Cytoscape + dagre
+  embedded from `assets/vendor/` (MIT, copied unmodified from npm). The page offers zoom,
+  pan, click-through to callers and callees, a context-depth control, and a per-definition
+  code diff. The default range is the default branch's merge-base against the working tree.
+- Built-in aspects: `clj-calls` (vars, defmethods and calls, aliases resolved),
+  `clj-public-api`, `clj-namespaces`, `rust-public-api`, `rust-modules`.
 - A repository adds its own aspects as executables at `.projections/<aspect>/extract`, usually
   built on `projection query <lang> <q.scm>`. The contract is in the skill's
   `references/aspects.md`.
+- `extract`, `compare`, `render` (Mermaid/Markdown) and `view` (HTML from saved JSON) are the
+  building blocks.
 
 Tests: `bats .agents/skills/projection/scripts/projection_test.bats` (needs network once).
 

@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6d6c66; --line: #e2e0da;
+  --group: #efede8; --node: #ffffff; --node-line: #c9c7c0; --edge: #a9a7a0; --accent: #2563eb;
+  --added: #dcf5e3; --added-line: #16803d; --removed: #fde2e2; --removed-line: #c02626;
+  --modified: #fdf0cf; --modified-line: #b45d09; --renamed: #e3e6fd; --renamed-line: #4a3fcf;
+  --breaking: #c02626; --additive: #16803d; --behavior: #b45d09; --compatible: #6d6c66;
+  --code-add: #e6f6ea; --code-del: #fbe9e9;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151514; --panel: #1d1d1b; --ink: #ecebe6; --muted: #9c9a92; --line: #31302c;
+    --group: #222220; --node: #262624; --node-line: #4a4944; --edge: #6c6a63; --accent: #6ea0ff;
+    --added: #15321f; --added-line: #4ade80; --removed: #3b1818; --removed-line: #f87171;
+    --modified: #3a2b0f; --modified-line: #fbbf24; --renamed: #1f2148; --renamed-line: #8b93ff;
+    --breaking: #f87171; --additive: #4ade80; --behavior: #fbbf24; --compatible: #9c9a92;
+    --code-add: #15291b; --code-del: #2e1616;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 13px/1.45 var(--font); color: var(--ink); background: var(--bg); display: grid; grid-template-rows: auto 1fr; }
+button, input { font: inherit; color: inherit; }
+.mono { font-family: var(--font-mono); }
+
+header { display: flex; align-items: center; gap: 24px; padding: 0 16px; height: 48px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.brand .repo { font-weight: 650; font-size: 14px; }
+.brand .range { font-family: var(--font-mono); color: var(--muted); font-size: 12px; }
+.tabs { display: flex; gap: 2px; height: 100%; overflow-x: auto; }
+.tabs button { border: 0; background: none; padding: 0 12px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs .count { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--group); color: var(--muted); }
+.tabs .count.hot { background: var(--accent); color: var(--panel); }
+
+main { display: grid; grid-template-columns: 320px 1fr auto; min-height: 0; }
+.side { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.summary { padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+.summary .big { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
+.summary .sub { color: var(--muted); margin-top: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 2px 10px 2px 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.chip[aria-pressed="true"] { border-color: currentColor; }
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.chip b { font-weight: 650; }
+.v-breaking { color: var(--breaking); } .v-additive { color: var(--additive); }
+.v-behavior { color: var(--behavior); } .v-compatible { color: var(--compatible); }
+.list-head { display: flex; justify-content: space-between; align-items: baseline; padding: 12px 16px 6px; }
+.list-head h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.hint { color: var(--muted); font-size: 11px; }
+kbd { font-family: var(--font-mono); font-size: 10px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+.steps { list-style: none; margin: 0; padding: 0 8px 16px; overflow-y: auto; min-height: 0; flex: 1; }
+.steps li { display: grid; grid-template-columns: 22px 1fr; gap: 2px 6px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+.steps li:hover { background: var(--group); }
+.steps li.active { background: var(--group); box-shadow: inset 2px 0 0 var(--accent); }
+.steps .glyph { grid-row: span 2; font-family: var(--font-mono); font-weight: 700; text-align: center; padding-top: 1px; }
+.steps .name { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.steps .meta { color: var(--muted); font-size: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+.steps .tag { font-weight: 600; }
+.steps .empty-note { color: var(--muted); padding: 8px; cursor: default; display: block; }
+.s-added { color: var(--added-line); } .s-removed { color: var(--removed-line); }
+.s-modified { color: var(--modified-line); } .s-renamed { color: var(--renamed-line); } .s-unchanged { color: var(--muted); }
+
+.stage { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto 1fr; }
+.toolbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--bg); flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.seg button { border: 0; background: none; padding: 3px 10px; cursor: pointer; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.toolbar .label { color: var(--muted); font-size: 12px; }
+.toolbar .spacer { flex: 1; }
+.toolbar input[type=search] { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 3px 8px; width: 220px; font-family: var(--font-mono); font-size: 12px; }
+.toolbar .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+.check { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); cursor: pointer; }
+#cy { min-height: 0; }
+.legend { position: absolute; left: 12px; bottom: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; gap: 12px; font-size: 11px; color: var(--muted); flex-wrap: wrap; max-width: calc(100% - 24px); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 14px; height: 10px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.legend i.edge { height: 0; border-width: 1.5px 0 0; border-radius: 0; width: 18px; }
+.statusbar { position: absolute; right: 12px; bottom: 12px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; pointer-events: none; }
+.statusbar:empty { display: none; }
+.blank { position: absolute; inset: 49px 0 0; display: grid; place-items: center; text-align: center; color: var(--muted); pointer-events: none; }
+.blank > div { pointer-events: auto; }
+.blank strong { display: block; color: var(--ink); font-size: 15px; margin-bottom: 4px; }
+.blank button { margin-top: 12px; }
+
+.details { width: 380px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 16px 18px 24px; position: relative; }
+.details[hidden] { display: none; }
+.details .close { position: absolute; right: 10px; top: 8px; border: 0; background: none; font-size: 20px; color: var(--muted); cursor: pointer; }
+.kicker { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.details h3 { margin: 2px 0 0; font-family: var(--font-mono); font-size: 16px; overflow-wrap: anywhere; padding-right: 20px; }
+.fqid { font-family: var(--font-mono); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.badge { font-size: 11px; font-weight: 650; padding: 1px 8px; border-radius: 4px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: 0.04em; }
+.reason { color: var(--ink); }
+.doc { color: var(--muted); font-style: italic; margin: 10px 0 0; }
+.details h4 { margin: 18px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-family: var(--font-mono); font-size: 12px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv del { color: var(--removed-line); } .kv ins { color: var(--added-line); text-decoration: none; }
+.rels { list-style: none; margin: 0; padding: 0; }
+.rels li { display: flex; gap: 6px; align-items: baseline; padding: 3px 6px; margin: 0 -6px; border-radius: 4px; cursor: pointer; font-family: var(--font-mono); font-size: 12px; }
+.rels li:hover { background: var(--group); }
+.rels .k { color: var(--muted); font-family: var(--font); font-size: 11px; margin-left: auto; white-space: nowrap; }
+.rels .mark { width: 10px; font-weight: 700; }
+.rels .n { overflow-wrap: anywhere; }
+.rels .none { color: var(--muted); cursor: default; font-family: var(--font); }
+.loc { display: flex; gap: 8px; align-items: center; font-family: var(--font-mono); font-size: 12px; }
+.loc a { color: var(--accent); }
+.loc button { border: 1px solid var(--line); background: none; border-radius: 4px; cursor: pointer; font-size: 11px; padding: 0 6px; color: var(--muted); }
+details.code { margin-top: 18px; }
+details.code summary { cursor: pointer; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.diff { font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; margin: 8px -18px 0; padding: 6px 0; overflow-x: auto; background: var(--bg); border-block: 1px solid var(--line); }
+.diff div { white-space: pre; padding: 0 18px 0 8px; }
+.diff .add { background: var(--code-add); } .diff .del { background: var(--code-del); }
+.diff span { display: inline-block; width: 14px; color: var(--muted); user-select: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="repo"></span><span class="range"></span></div>
+  <nav class="tabs" role="tablist"></nav>
+</header>
+<main>
+  <aside class="side">
+    <section class="summary"></section>
+    <div class="list-head"><h2>Read in this order</h2><span class="hint"><kbd>j</kbd> <kbd>k</kbd></span></div>
+    <ol class="steps"></ol>
+  </aside>
+  <section class="stage">
+    <div class="toolbar">
+      <span class="label depth-label">Context</span>
+      <div class="seg depth">
+        <button data-v="0" title="Only what changed (1)">Changes</button><button data-v="1" title="Plus direct neighbours (2)">+1</button><button data-v="2" title="Two hops (3)">+2</button><button data-v="all" title="Everything (4)">All</button>
+      </div>
+      <div class="seg dir">
+        <button data-v="LR" title="Left to right">→</button><button data-v="TB" title="Top to bottom">↓</button>
+      </div>
+      <label class="check"><input type="checkbox" id="groups" checked> Group</label>
+      <span class="spacer"></span>
+      <input type="search" id="search" list="ids" placeholder="Find…  /" autocomplete="off">
+      <datalist id="ids"></datalist>
+      <button class="btn" id="fit" title="Fit (f)">Fit</button>
+    </div>
+    <div id="cy"></div>
+    <div class="blank" hidden></div>
+    <div class="legend"></div>
+    <div class="statusbar"></div>
+  </section>
+  <aside class="details" hidden></aside>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<!--VENDOR-->
+<script>
+(() => {
+  'use strict';
+  const DATA = JSON.parse(document.getElementById('data').textContent);
+  const $ = (s, el = document) => el.querySelector(s);
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) el.append(k.nodeType ? k : String(k));
+    return el;
+  };
+  const GLYPH = { added: '+', removed: '−', modified: '~', renamed: '→', unchanged: '·' };
+  const VERDICTS = ['breaking', 'additive', 'behavior', 'compatible'];
+  const VERDICT_HELP = {
+    breaking: 'callers can break', additive: 'new surface, nothing breaks',
+    behavior: 'same signature, different body', compatible: 'no effect on callers',
+  };
+
+  const docs = DATA.docs.map(prepare);
+  const state = { tab: 0, depth: '1', dir: 'LR', groups: true, selected: null, extra: new Set(), verdict: null };
+  let cy = null;
+
+  function prepare(doc) {
+    const comparing = !!doc.summary;
+    const ents = new Map(doc.entities.map(e => [e.id, e]));
+    const out = new Map(), inn = new Map();
+    const push = (m, k, v) => (m.get(k) || m.set(k, []).get(k)).push(v);
+    for (const r of doc.relationships) {
+      if (!ents.has(r.from) || !ents.has(r.to)) continue;
+      push(out, r.from, r); push(inn, r.to, r);
+    }
+    const changed = new Set();
+    if (comparing) {
+      for (const e of doc.entities) if (e.status !== 'unchanged') changed.add(e.id);
+      for (const r of doc.relationships) if (r.status && r.status !== 'unchanged') { changed.add(r.from); changed.add(r.to); }
+    }
+    const order = comparing ? (doc.order || []).filter(id => ents.has(id)) : [];
+    const listed = new Set(order);
+    for (const id of [...changed].sort()) if (!listed.has(id)) order.push(id);
+    return { doc, comparing, ents, out, inn, changed, order };
+  }
+
+  function short(e) {
+    const g = e.group || '';
+    let s = e.id;
+    if (g && s !== g && s.startsWith(g)) return s.slice(g.length).replace(/^[./:]+/, '') || s;
+    const m = /^[\w.*+!?<>=-]+\/(.+ .+)$/.exec(s);  // a defmethod of another namespace's multimethod
+    return m ? m[1] : s;
+  }
+
+  function reasonOf(P, e) {
+    if (e.reason) return e.reason;
+    if (e.status === 'unchanged') {
+      const n = [...(P.out.get(e.id) || []), ...(P.inn.get(e.id) || [])].filter(r => r.status !== 'unchanged').length;
+      return `${n} connection${n === 1 ? '' : 's'} changed`;
+    }
+    return e.status;
+  }
+
+  // ── Graph ────────────────────────────────────────────────────────────────
+
+  function visibleIds(P) {
+    if (!P.comparing || state.depth === 'all') return new Set(P.ents.keys());
+    const seen = new Set(P.changed);
+    let frontier = [...P.changed];
+    for (let d = 0; d < Number(state.depth); d++) {
+      const next = [];
+      for (const id of frontier) {
+        for (const r of [...(P.out.get(id) || []), ...(P.inn.get(id) || [])]) {
+          const o = r.from === id ? r.to : r.from;
+          if (!seen.has(o)) { seen.add(o); next.push(o); }
+        }
+      }
+      frontier = next;
+    }
+    for (const id of state.extra) if (P.ents.has(id)) seen.add(id);
+    return seen;
+  }
+
+  function elements(P, ids) {
+    const els = [], groups = new Set();
+    for (const id of ids) {
+      const e = P.ents.get(id);
+      const parent = state.groups && e.group ? 'g:' + e.group : undefined;
+      if (parent) groups.add(e.group);
+      const cls = [P.comparing ? e.status || 'unchanged' : 'unchanged'];
+      if (P.comparing && !P.changed.has(id)) cls.push('context');
+      if (P.comparing && e.status === 'unchanged' && P.changed.has(id)) cls.push('touched');
+      if (e.verdict) cls.push('v-' + e.verdict);
+      if (e.meta && e.meta.private) cls.push('private');
+      els.push({ group: 'nodes', data: { id, label: short(e), parent }, classes: cls.join(' ') });
+    }
+    for (const g of groups) els.push({ group: 'nodes', data: { id: 'g:' + g, label: g }, classes: 'grp' });
+    P.doc.relationships.forEach((r, i) => {
+      if (r.from !== r.to && ids.has(r.from) && ids.has(r.to)) {
+        els.push({ group: 'edges', data: { id: 'e' + i, source: r.from, target: r.to }, classes: `${r.status || 'unchanged'} k-${r.kind}` });
+      }
+    });
+    return els;
+  }
+
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim(); }
+
+  function style() {
+    const c = css;
+    const statusNode = s => ({ 'background-color': c(s), 'border-color': c(s + '-line'), 'border-width': 1.5 });
+    return [
+      { selector: 'node', style: {
+        shape: 'round-rectangle', label: 'data(label)', 'font-family': c('font-mono'), 'font-size': 12,
+        color: c('ink'), 'text-valign': 'center', 'text-halign': 'center', width: 'label', height: 'label',
+        padding: '9px', 'background-color': c('node'), 'border-width': 1, 'border-color': c('node-line'),
+        'transition-property': 'opacity', 'transition-duration': '150ms' } },
+      { selector: 'node.grp', style: {
+        'background-color': c('group'), 'border-color': c('line'), 'border-width': 1, 'text-valign': 'top',
+        'text-halign': 'center', 'text-margin-y': -6, 'font-size': 11, color: c('muted'), padding: '16px',
+        'font-weight': 600 } },
+      { selector: 'node.added', style: statusNode('added') },
+      { selector: 'node.removed', style: { ...statusNode('removed'), 'border-style': 'dashed' } },
+      { selector: 'node.modified', style: statusNode('modified') },
+      { selector: 'node.renamed', style: statusNode('renamed') },
+      { selector: 'node.touched', style: { 'border-color': c('ink'), 'border-style': 'dotted', 'border-width': 1.5 } },
+      { selector: 'node.context', style: { color: c('muted'), opacity: 0.8 } },
+      { selector: 'node.private', style: { 'font-style': 'italic' } },
+      { selector: 'node.v-breaking', style: { 'border-width': 3, 'border-color': c('breaking') } },
+      { selector: 'edge', style: {
+        width: 1.2, 'line-color': c('edge'), 'target-arrow-color': c('edge'), 'target-arrow-shape': 'triangle',
+        'arrow-scale': 0.8, 'curve-style': 'bezier', opacity: 0.8 } },
+      { selector: 'edge.k-implements, edge.k-contains', style: { 'line-style': 'dotted' } },
+      { selector: 'edge.added', style: { width: 2.5, 'line-color': c('added-line'), 'target-arrow-color': c('added-line'), opacity: 1 } },
+      { selector: 'edge.removed', style: { width: 2, 'line-color': c('removed-line'), 'target-arrow-color': c('removed-line'), 'line-style': 'dashed', opacity: 1 } },
+      { selector: '.faded', style: { opacity: 0.12 } },
+      { selector: 'node.grp.faded', style: { opacity: 0.35 } },
+      { selector: 'edge.focus', style: { width: 2.5, opacity: 1, 'z-index': 10 } },
+      { selector: 'node.sel', style: { 'border-color': c('accent'), 'border-width': 3, 'z-index': 10 } },
+    ];
+  }
+
+  function render() {
+    const P = docs[state.tab];
+    const ids = visibleIds(P);
+    if (cy) cy.destroy();
+    cy = cytoscape({
+      container: $('#cy'), elements: elements(P, ids), style: style(),
+      wheelSensitivity: 0.3, minZoom: 0.03, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: false,
+    });
+    cy.layout({ name: 'dagre', rankDir: state.dir, nodeSep: 16, rankSep: 64, edgeSep: 8, padding: 32, animate: false }).run();
+    cy.on('tap', 'node', ev => { if (!ev.target.hasClass('grp')) select(ev.target.id(), false); });
+    cy.on('dbltap', 'node', ev => { if (!ev.target.hasClass('grp')) expand(ev.target.id()); });
+    cy.on('tap', ev => { if (ev.target === cy) select(null); });
+    cy.on('mouseover', 'node', ev => { $('.statusbar').textContent = ev.target.hasClass('grp') ? ev.target.data('label') : ev.target.id(); });
+    cy.on('mouseout', 'node', () => { $('.statusbar').textContent = ''; });
+
+    const blank = $('.blank');
+    blank.hidden = ids.size > 0;
+    if (!ids.size) {
+      blank.replaceChildren(h('div', {}, h('strong', {}, 'No structural change in this aspect'),
+        'Nothing this projection extracts differs between the two revisions.',
+        h('div', {}, h('button', { class: 'btn', onclick: () => setDepth('all') }, 'Show everything'))));
+    }
+    if (state.selected && cy.getElementById(state.selected).nonempty()) highlight(state.selected);
+    else {
+      cy.fit(undefined, 32);
+      if (cy.zoom() > 1.25) { cy.zoom(1.25); cy.center(); }
+    }
+  }
+
+  function highlight(id) {
+    cy.elements().removeClass('faded focus sel');
+    if (!id) return;
+    const n = cy.getElementById(id);
+    if (n.empty()) return;
+    const hood = n.closedNeighborhood();
+    cy.elements().not(hood).not(hood.ancestors()).addClass('faded');
+    hood.edges().addClass('focus');
+    n.addClass('sel');
+  }
+
+  function select(id, center = true) {
+    state.selected = id;
+    document.querySelectorAll('.steps li[data-id]').forEach(li => {
+      const on = li.dataset.id === id;
+      li.classList.toggle('active', on);
+      if (on) li.scrollIntoView({ block: 'nearest' });
+    });
+    if (!id) { highlight(null); $('.details').hidden = true; cy.resize(); return; }
+    if (cy.getElementById(id).empty()) { state.extra.add(id); render(); }
+    highlight(id);
+    details(id);
+    cy.resize();
+    if (center) {
+      const n = cy.getElementById(id);
+      cy.animate({ center: { eles: n }, zoom: Math.max(cy.zoom(), 0.85) }, { duration: 220 });
+    }
+  }
+
+  function expand(id) {
+    const P = docs[state.tab];
+    for (const r of [...(P.out.get(id) || []), ...(P.inn.get(id) || [])]) state.extra.add(r.from === id ? r.to : r.from);
+    state.extra.add(id);
+    render();
+    select(id, false);
+  }
+
+  // ── Details ──────────────────────────────────────────────────────────────
+
+  const fmt = v => Array.isArray(v) ? v.join(' ') : typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '—');
+
+  function dataRows(e) {
+    const rows = [];
+    const keys = k => k !== 'body';
+    if (e.status === 'modified' || e.status === 'renamed') {
+      const b = e.before || {}, a = e.after || {};
+      for (const k of [...new Set([...Object.keys(b), ...Object.keys(a)])].filter(keys).sort()) {
+        if (JSON.stringify(b[k]) === JSON.stringify(a[k])) rows.push(h('dt', {}, k), h('dd', {}, fmt(a[k])));
+        else rows.push(h('dt', {}, k), h('dd', {}, h('del', {}, fmt(b[k])), ' → ', h('ins', {}, fmt(a[k]))));
+      }
+      if (e.kindBefore && e.kindBefore !== e.kind) rows.unshift(h('dt', {}, 'kind'), h('dd', {}, h('del', {}, e.kindBefore), ' → ', h('ins', {}, e.kind)));
+    } else {
+      for (const k of Object.keys(e.data || {}).filter(keys).sort()) rows.push(h('dt', {}, k), h('dd', {}, fmt(e.data[k])));
+    }
+    return rows.length ? [h('h4', {}, 'Shape'), h('dl', { class: 'kv' }, rows)] : [];
+  }
+
+  function relList(P, title, rels, end) {
+    const items = (rels || []).slice().sort((x, y) => (x.status === 'unchanged') - (y.status === 'unchanged') || x[end].localeCompare(y[end]));
+    const list = h('ul', { class: 'rels' });
+    for (const r of items) {
+      const o = P.ents.get(r[end]);
+      const mark = r.status === 'added' ? '+' : r.status === 'removed' ? '−' : '';
+      list.append(h('li', { onclick: () => select(r[end]), title: r[end] },
+        h('span', { class: 'mark ' + (r.status === 'added' ? 's-added' : r.status === 'removed' ? 's-removed' : '') }, mark),
+        h('span', { class: 'n ' + (o && o.status && o.status !== 'unchanged' ? 's-' + o.status : '') }, o ? short(o) : r[end]),
+        o && o.verdict === 'breaking' ? h('span', { class: 'v-breaking', title: 'breaking' }, '●') : null,
+        h('span', { class: 'k' }, r.kind)));
+    }
+    if (!items.length) list.append(h('li', { class: 'none' }, 'none'));
+    return [h('h4', {}, h('span', {}, title), h('span', {}, String(items.length))), list];
+  }
+
+  function location(e) {
+    const m = e.meta || {};
+    if (!m.file) return [];
+    const where = m.line ? `${m.file}:${m.line}` : m.file;
+    const link = DATA.editor
+      ? h('a', { href: DATA.editor.replaceAll('{file}', `${DATA.root}/${m.file}`).replaceAll('{line}', m.line || 1) }, where)
+      : h('span', {}, where);
+    const copy = h('button', { onclick: ev => { navigator.clipboard?.writeText(where); ev.target.textContent = 'copied'; } }, 'copy');
+    return [h('h4', {}, 'Location'), h('div', { class: 'loc' }, link, copy)];
+  }
+
+  function lineDiff(a, b) {
+    const A = a.split('\n'), B = b.split('\n');
+    if (A.length * B.length > 400000) return [...A.map(l => ['-', l]), ...B.map(l => ['+', l])];
+    const n = A.length, m = B.length;
+    const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const out = [];
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { out.push([' ', A[i]]); i++; j++; }
+      else if (L[i + 1][j] >= L[i][j + 1]) out.push(['-', A[i++]]);
+      else out.push(['+', B[j++]]);
+    }
+    while (i < n) out.push(['-', A[i++]]);
+    while (j < m) out.push(['+', B[j++]]);
+    return out;
+  }
+
+  function code(e) {
+    const after = (e.meta || {}).src, before = (e.metaBefore || {}).src;
+    let lines;
+    if (e.status === 'added') lines = after && after.split('\n').map(l => ['+', l]);
+    else if (e.status === 'removed') lines = after && after.split('\n').map(l => ['-', l]);
+    else if (before && after) lines = lineDiff(before, after);
+    else lines = after && after.split('\n').map(l => [' ', l]);
+    if (!lines) return [];
+    const box = h('div', { class: 'diff' }, lines.map(([k, l]) =>
+      h('div', { class: k === '+' ? 'add' : k === '-' ? 'del' : '' }, h('span', {}, k === ' ' ? '' : k), l)));
+    return [h('details', { class: 'code' }, h('summary', {}, 'Code'), box)];
+  }
+
+  function details(id) {
+    const P = docs[state.tab], e = P.ents.get(id), m = e.meta || {};
+    const panel = $('.details');
+    panel.hidden = false;
+    panel.scrollTop = 0;
+    const inTitle = P.doc.aspect && P.doc.aspect.endsWith('calls') ? 'Called by' : 'Depended on by';
+    const outTitle = P.doc.aspect && P.doc.aspect.endsWith('calls') ? 'Calls' : 'Depends on';
+    panel.replaceChildren(...[
+      h('button', { class: 'close', onclick: () => select(null), 'aria-label': 'Close' }, '×'),
+      h('div', { class: 'kicker' }, [e.kind, m.private ? 'private' : null, e.group].filter(Boolean).join(' · ')),
+      h('h3', {}, short(e)),
+      h('div', { class: 'fqid' }, e.status === 'renamed' ? `${e.from} → ${e.id}` : e.id),
+      P.comparing ? h('div', { class: 'badges' },
+        h('span', { class: 'badge s-' + e.status }, e.status),
+        e.verdict ? h('span', { class: 'badge v-' + e.verdict, title: VERDICT_HELP[e.verdict] }, e.verdict) : null,
+        h('span', { class: 'reason' }, reasonOf(P, e))) : null,
+      m.doc ? h('p', { class: 'doc' }, m.doc) : null,
+      ...dataRows(e),
+      ...relList(P, inTitle, P.inn.get(id), 'from'),
+      ...relList(P, outTitle, P.out.get(id), 'to'),
+      ...location(e),
+      ...code(e),
+    ].filter(Boolean));
+  }
+
+  // ── Side panel, tabs, toolbar ────────────────────────────────────────────
+
+  function summary() {
+    const P = docs[state.tab], box = $('.summary');
+    if (!P.comparing) {
+      box.replaceChildren(h('div', { class: 'big' }, `${P.ents.size} entities`),
+        h('div', { class: 'sub' }, `${P.doc.relationships.length} relationships · ${P.doc.aspect}`));
+      return;
+    }
+    const s = P.doc.summary, r = s.relationships || {};
+    const counts = s.verdicts || {};
+    box.replaceChildren(
+      h('div', { class: 'big' }, `${P.order.length} change${P.order.length === 1 ? '' : 's'}`),
+      h('div', { class: 'sub' }, `${s.added} added · ${s.removed} removed · ${s.modified} modified` +
+        (s.renamed ? ` · ${s.renamed} renamed` : '') + ` · links +${r.added || 0} −${r.removed || 0}`),
+      h('div', { class: 'chips' }, VERDICTS.filter(v => counts[v]).map(v =>
+        h('button', { class: 'chip v-' + v, 'aria-pressed': String(state.verdict === v), title: VERDICT_HELP[v],
+          onclick: () => { state.verdict = state.verdict === v ? null : v; summary(); steps(); } },
+          h('span', { class: 'dot' }), h('b', {}, String(counts[v])), v))));
+  }
+
+  function steps() {
+    const P = docs[state.tab], list = $('.steps');
+    list.replaceChildren();
+    $('.list-head').hidden = !P.comparing;
+    if (!P.comparing) return;
+    const ids = P.order.filter(id => !state.verdict || P.ents.get(id).verdict === state.verdict);
+    ids.forEach((id, i) => {
+      const e = P.ents.get(id);
+      list.append(h('li', { 'data-id': id, onclick: () => select(id), title: id },
+        h('span', { class: 'glyph s-' + e.status }, GLYPH[e.status] || '·'),
+        h('span', { class: 'name' }, short(e)),
+        h('span', { class: 'meta' },
+          e.verdict ? h('span', { class: 'tag v-' + e.verdict }, e.verdict) : null,
+          h('span', {}, reasonOf(P, e)),
+          e.group && e.group !== e.id ? h('span', {}, '· ' + e.group) : null)));
+    });
+    if (!ids.length) list.append(h('li', { class: 'empty-note' }, 'Nothing changed here.'));
+  }
+
+  function tabs() {
+    const nav = $('.tabs');
+    nav.replaceChildren(...docs.map((P, i) => {
+      const n = P.comparing ? P.order.length : P.ents.size;
+      return h('button', { role: 'tab', 'aria-selected': String(i === state.tab), onclick: () => switchTab(i) },
+        P.doc.aspect, h('span', { class: 'count' + (P.comparing && n ? ' hot' : '') }, String(n)));
+    }));
+  }
+
+  function legend() {
+    const P = docs[state.tab];
+    const sw = (s, label, dashed) => h('span', {}, h('i', { style: `background:${css(s)};border-color:${css(s + '-line')};${dashed ? 'border-style:dashed' : ''}` }), label);
+    const edge = (color, label, dashed) => h('span', {}, h('i', { class: 'edge', style: `border-color:${css(color)};${dashed ? 'border-top-style:dashed' : ''}` }), label);
+    $('.legend').replaceChildren(...(P.comparing ? [
+      sw('added', 'added'), sw('removed', 'removed', true), sw('modified', 'modified'), sw('renamed', 'renamed'),
+      h('span', {}, h('i', { style: `border-color:${css('breaking')};border-width:3px` }), 'breaking'),
+      h('span', {}, h('i', { style: `border-color:${css('ink')};border-style:dotted` }), 'links changed'),
+      edge('added-line', 'new link'), edge('removed-line', 'removed link', true),
+      h('span', {}, 'double-click a node to expand it'),
+    ] : [h('span', {}, 'double-click a node to expand it')]));
+  }
+
+  function setDepth(v) {
+    state.depth = v;
+    document.querySelectorAll('.seg.depth button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+    render();
+  }
+
+  function switchTab(i) {
+    state.tab = i; state.selected = null; state.extra = new Set(); state.verdict = null;
+    const P = docs[i];
+    $('.details').hidden = true;
+    for (const el of document.querySelectorAll('.seg.depth, .depth-label')) el.hidden = !P.comparing;
+    const dl = $('#ids');
+    dl.replaceChildren(...[...P.ents.keys()].map(id => h('option', { value: id })));
+    tabs(); summary(); steps(); legend();
+    let depth = 'all';
+    if (P.comparing) {
+      state.depth = '1';
+      depth = visibleIds(P).size > Math.max(40, 3 * P.changed.size) ? '0' : '1';
+    }
+    setDepth(depth);
+  }
+
+  function move(delta) {
+    const lis = [...document.querySelectorAll('.steps li[data-id]')];
+    if (!lis.length) return;
+    let i = lis.findIndex(li => li.dataset.id === state.selected);
+    i = i < 0 ? (delta > 0 ? 0 : lis.length - 1) : Math.min(lis.length - 1, Math.max(0, i + delta));
+    select(lis[i].dataset.id);
+  }
+
+  document.querySelectorAll('.seg.depth button').forEach(b => b.addEventListener('click', () => setDepth(b.dataset.v)));
+  document.querySelectorAll('.seg.dir button').forEach(b => b.addEventListener('click', () => {
+    state.dir = b.dataset.v;
+    document.querySelectorAll('.seg.dir button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  }));
+  $('#groups').addEventListener('change', ev => { state.groups = ev.target.checked; render(); });
+  $('#fit').addEventListener('click', () => cy.animate({ fit: { padding: 32 } }, { duration: 200 }));
+  $('#search').addEventListener('change', ev => {
+    const id = ev.target.value.trim();
+    if (docs[state.tab].ents.has(id)) { select(id); ev.target.blur(); }
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.target.matches('input')) { if (ev.key === 'Escape') ev.target.blur(); return; }
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const k = ev.key;
+    if (k === 'j' || k === 'ArrowDown') { move(1); ev.preventDefault(); }
+    else if (k === 'k' || k === 'ArrowUp') { move(-1); ev.preventDefault(); }
+    else if (k === 'f') $('#fit').click();
+    else if (k === '/') { $('#search').focus(); ev.preventDefault(); }
+    else if (k === 'Escape') select(null);
+    else if (k === 'Enter' && state.selected) expand(state.selected);
+    else if (['1', '2', '3', '4'].includes(k) && docs[state.tab].comparing) setDepth(['0', '1', '2', 'all'][Number(k) - 1]);
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { cy && cy.style(style()); legend(); });
+
+  $('.repo').textContent = DATA.repo;
+  $('.range').textContent = DATA.range;
+  document.querySelector('.seg.dir button[data-v="LR"]').setAttribute('aria-pressed', 'true');
+  switchTab(0);
+})();
+</script>
+</body>
+</html>

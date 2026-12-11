@@ -21,6 +21,7 @@ or A... (merge-base of A and HEAD, against the working tree).
 """
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -149,41 +150,57 @@ def private(sym_node):
     return False
 
 
-def libspecs(node, prefix=None, splice=False):
-    """Namespaces named by one :require/:use entry (prefix lists and reader conditionals included)."""
+def libspec_entries(node, prefix=None, splice=False):
+    """(namespace, option nodes) for one :require/:use entry, prefix lists and reader conditionals included."""
     qual = (lambda s: f"{prefix}.{s}") if prefix else (lambda s: s)
     t = node.type
     if t == "sym_lit":
-        return [qual(sym(node))]
+        return [(qual(sym(node)), [])]
     if t in ("read_cond_lit", "splicing_read_cond_lit"):
         spliced = t == "splicing_read_cond_lit"
-        return [n for v in vals(node) if v.type != "kwd_lit" for n in libspecs(v, prefix, spliced)]
+        return [e for v in vals(node) if v.type != "kwd_lit" for e in libspec_entries(v, prefix, spliced)]
     if t in ("vec_lit", "list_lit"):
         xs = vals(node)
         if splice:
-            return [n for x in xs for n in libspecs(x, prefix)]
+            return [e for x in xs for e in libspec_entries(x, prefix)]
         if not xs or xs[0].type != "sym_lit":
             return []
         first, rest = qual(sym(xs[0])), xs[1:]
         if t == "list_lit" or (rest and rest[0].type in ("sym_lit", "vec_lit", "list_lit")):
-            return [n for r in rest for n in libspecs(r, first)]
-        return [first]
+            return [e for r in rest for e in libspec_entries(r, first)]
+        return [(first, rest)]
     return []
 
 
-def ns_requires(ns_form):
+def ns_entries(ns_form):
     out = []
 
     def walk(items):
         for v in items:
             if v.type == "list_lit" and vals(v) and vals(v)[0].type == "kwd_lit":
                 if text(vals(v)[0]) in (":require", ":use", ":require-macros"):
-                    out.extend(n for x in vals(v)[1:] for n in libspecs(x))
+                    out.extend(e for x in vals(v)[1:] for e in libspec_entries(x))
             elif v.type in ("read_cond_lit", "splicing_read_cond_lit"):
                 walk([x for x in vals(v) if x.type != "kwd_lit"])
 
     walk(vals(ns_form)[2:])
     return out
+
+
+def ns_requires(ns_form):
+    return [ns for ns, _ in ns_entries(ns_form)]
+
+
+def ns_scope(ns_form):
+    """Aliases (:as) and referred names (:refer [...]) a namespace declares."""
+    aliases, refers = {}, {}
+    for ns, opts in ns_entries(ns_form):
+        for k, v in zip(opts[::2], opts[1::2]):
+            if text(k) in (":as", ":as-alias") and v.type == "sym_lit":
+                aliases[sym(v)] = ns
+            elif text(k) in (":refer", ":only") and v.type == "vec_lit":
+                refers.update({sym(x): ns for x in vals(v) if x.type == "sym_lit"})
+    return aliases, refers
 
 
 def clj_files(tree):
@@ -233,8 +250,99 @@ def clj_public_api(tree):
                 }
             elif kind in ("defrecord", "deftype") and len(vs) > 2:
                 data["fields"] = squash(text(vs[2]))
-            ents.append({"id": f"{ns}/{sym(vs[1])}", "kind": kind, "group": ns, "data": data, "meta": {"file": path}})
+            ents.append({"id": f"{ns}/{sym(vs[1])}", "kind": kind, "group": ns, "data": data, "meta": {"file": path, "line": f.start_point[0] + 1}})
     return ents, []
+
+
+CALL_KINDS = DEF_KINDS | {"defn-", "defmethod"}
+SKIP_SYMS = ("meta", "old_meta")
+
+
+def without(node, drop=()):
+    """Node text without comments, #_ forms and the given child nodes, whitespace squashed."""
+    cuts, stack = [], [node]
+    drop = {(d.start_byte, d.end_byte) for d in drop}
+    while stack:
+        n = stack.pop()
+        for c in n.children:
+            if c.type in ("comment", "dis_expr") or (c.start_byte, c.end_byte) in drop:
+                cuts.append((c.start_byte, c.end_byte))
+            else:
+                stack.append(c)
+    src, start, out, pos = node.text, node.start_byte, [], 0
+    for a, b in sorted(cuts):
+        out.append(src[pos : a - start])
+        pos = b - start
+    out.append(src[pos:])
+    return squash(b"".join(out).decode("utf-8", "replace"))
+
+
+def symbols(node, skip):
+    """Symbols a form mentions, outside metadata, quoted forms, #_ forms and the skipped nodes."""
+    skip = {(n.start_byte, n.end_byte) for n in skip}
+    stack, out = [node], []
+    while stack:
+        n = stack.pop()
+        for i, c in enumerate(n.children):
+            if (c.start_byte, c.end_byte) in skip or n.field_name_for_child(i) in SKIP_SYMS:
+                continue
+            if c.type in ("quoting_lit", "dis_expr", "comment"):
+                continue
+            if c.type == "sym_lit":
+                out.append(sym(c))
+            else:
+                stack.append(c)
+    return out
+
+
+def clj_calls(tree):
+    defs = []
+    for path, ns, ns_form, forms in clj_files(tree):
+        aliases, refers = ns_scope(ns_form)
+        for f in forms:
+            kind, vs = head(f), vals(f)
+            if kind not in CALL_KINDS or len(vs) < 2 or vs[1].type != "sym_lit":
+                continue
+            name = sym(vs[1])
+            iid = f"{ns}/{name}"
+            if kind == "defmethod":
+                if "/" in name.strip("/"):
+                    q, n = name.split("/", 1)
+                    multi = f"{aliases.get(q, q)}/{n}"
+                else:
+                    multi = f"{refers[name]}/{name}" if name in refers else f"{ns}/{name}"
+                iid = f"{multi} {squash(text(vs[2])) if len(vs) > 2 else ''}".rstrip()
+            defs.append((iid, kind, f, vs, path, ns, aliases, refers))
+    known = {d[0] for d in defs}
+    ents, rels = [], set()
+    for iid, kind, f, vs, path, ns, aliases, refers in defs:
+
+        def target(s):
+            if s and "/" in s.strip("/"):
+                q, n = s.split("/", 1)
+                t = f"{aliases.get(q, q)}/{n}"
+            else:
+                t = f"{refers[s]}/{s}" if s in refers else f"{ns}/{s}"
+            return t if t in known else None
+
+        doc = vs[2] if kind != "defmethod" and len(vs) > 3 and vs[2].type == "str_lit" else None
+        data = {"body": hashlib.sha1(without(f, [doc] if doc else []).encode()).hexdigest()[:12]}
+        if kind in ("defn", "defn-", "defmacro"):
+            data["arglists"] = arglists(vs[2:])
+        elif kind in ("defrecord", "deftype") and len(vs) > 2:
+            data["fields"] = squash(text(vs[2]))
+        meta = {"file": path, "line": f.start_point[0] + 1, "private": kind == "defn-" or private(vs[1]), "src": text(f)}
+        if doc:
+            meta["doc"] = text(doc)[1:-1].strip().split("\n")[0]
+        ents.append({"id": iid, "kind": kind, "group": ns, "data": data, "meta": meta})
+        skip = vs[:3] if kind == "defmethod" else vs[:2]
+        if kind == "defmethod" and target(sym(vs[1])):
+            rels.add((iid, target(sym(vs[1])), "implements"))
+        for s in symbols(f, skip):
+            t = target(s)
+            if t and t != iid and (iid.split(" ")[0] != t or kind != "defmethod"):
+                rels.add((iid, t, "calls"))
+    return ents, [{"from": a, "to": b, "kind": k} for a, b, k in rels]
 
 
 # ── Rust ──────────────────────────────────────────────────────────────────────
@@ -469,16 +577,18 @@ def rust_public_api(tree):
                     for fn in body.named_children if body is not None else []:
                         if fn.type == "function_item" and is_pub(fn):
                             name = text(fn.child_by_field_name("name"))
-                            ents.append({"id": f"{mid}::{ty}::{name}", "kind": "method", "group": mid, "data": {"sig": signature(fn)}, "meta": {"file": path}})
+                            ents.append({"id": f"{mid}::{ty}::{name}", "kind": "method", "group": mid, "data": {"sig": signature(fn)}, "meta": {"file": path, "line": fn.start_point[0] + 1}})
             if item:
                 iid, kind, sig = item
-                ents.append({"id": iid, "kind": kind, "group": mid, "data": {"sig": sig} if sig else {}, "meta": {"file": path}})
+                meta = {"file": path, "line": c.start_point[0] + 1}
+                ents.append({"id": iid, "kind": kind, "group": mid, "data": {"sig": sig} if sig else {}, "meta": meta})
     return ents, []
 
 
 # ── Aspects ───────────────────────────────────────────────────────────────────
 
 ASPECTS = {
+    "clj-calls": (clj_calls, "Every Clojure var and defmethod, and which calls which (aliases and :refer resolved)"),
     "clj-namespaces": (clj_namespaces, "Clojure namespaces and which require which (in-repo namespaces only)"),
     "clj-public-api": (clj_public_api, "Public vars per namespace, with arglists, protocol methods and record fields"),
     "rust-modules": (rust_modules, "Rust crates and modules, and which module uses which (workspace-wide)"),
@@ -491,8 +601,9 @@ def custom_extractor(repo, aspect):
     return p if p.is_file() and os.access(p, os.X_OK) else None
 
 
-def extract(repo, aspect, rev):
-    tree = Tree(repo, rev)
+def extract(repo, aspect, rev, tree=None):
+    own = tree is None
+    tree = tree or Tree(repo, rev)
     try:
         custom = custom_extractor(repo, aspect)
         if custom:
@@ -510,7 +621,8 @@ def extract(repo, aspect, rev):
         else:
             fail(f"unknown aspect {aspect!r}; see `projection aspects`")
     finally:
-        tree.close()
+        if own:
+            tree.close()
     ents = sorted(({**e, "data": e.get("data", {})} for e in ents), key=lambda e: e["id"])
     rels = sorted({(r["from"], r["to"], r.get("kind", "")): r for r in rels}.values(), key=lambda r: (r["from"], r["to"], r.get("kind", "")))
     return {"aspect": aspect, "revision": rev or "working-tree", "entities": ents, "relationships": rels}
@@ -532,7 +644,9 @@ def compare(before, after):
     for i in sorted(set(a) | set(b) - set(renamed)):
         if i in renamed.values():
             old = next(k for k, v in renamed.items() if v == i)
-            ents.append({**a[i], "status": "renamed", "from": old, "before": b[old].get("data", {}), "after": a[i].get("data", {})})
+            ents.append(
+                {**a[i], "status": "renamed", "from": old, "before": b[old].get("data", {}), "after": a[i].get("data", {}), "metaBefore": b[old].get("meta", {})}
+            )
         elif i not in b:
             ents.append({**a[i], "status": "added"})
         elif i not in a:
@@ -540,7 +654,16 @@ def compare(before, after):
         elif same(b[i], a[i]):
             ents.append({**a[i], "status": "unchanged"})
         else:
-            ents.append({**a[i], "status": "modified", "before": b[i].get("data", {}), "after": a[i].get("data", {}), "kindBefore": b[i].get("kind")})
+            ents.append(
+                {
+                    **a[i],
+                    "status": "modified",
+                    "before": b[i].get("data", {}),
+                    "after": a[i].get("data", {}),
+                    "kindBefore": b[i].get("kind"),
+                    "metaBefore": b[i].get("meta", {}),
+                }
+            )
     key = lambda r: (renamed.get(r["from"], r["from"]), renamed.get(r["to"], r["to"]), r.get("kind", ""))
     rb = {key(r): r for r in before["relationships"]}
     ra = {(r["from"], r["to"], r.get("kind", "")): r for r in after["relationships"]}
@@ -548,17 +671,90 @@ def compare(before, after):
         {"from": k[0], "to": k[1], "kind": k[2], "status": "added" if k not in rb else "removed" if k not in ra else "unchanged"}
         for k in sorted(set(ra) | set(rb))
     ]
+    for e in ents:
+        v = verdict(e)
+        if v:
+            e["verdict"], e["reason"] = v
     count = lambda xs, s: sum(1 for x in xs if x["status"] == s)
     summary = {s: count(ents, s) for s in ("added", "removed", "modified", "renamed")}
     summary["relationships"] = {s: count(rels, s) for s in ("added", "removed")}
+    summary["verdicts"] = {v: sum(1 for e in ents if e.get("verdict") == v) for v in VERDICTS if any(e.get("verdict") == v for e in ents)}
     return {
         "aspect": after.get("aspect") or before.get("aspect"),
         "before": before.get("revision"),
         "after": after.get("revision"),
         "summary": summary,
+        "order": reading_order(ents, rels),
         "entities": ents,
         "relationships": rels,
     }
+
+
+VERDICTS = ("breaking", "additive", "behavior", "compatible")
+
+
+def arities(arglists):
+    """(fixed param count, variadic) per arglist text, read with the Clojure grammar."""
+    out = []
+    for a in arglists:
+        root = get_parser("clojure").parse(a.encode()).root_node
+        vec = next((c for c in root.named_children if c.type == "vec_lit"), None)
+        if vec is None:
+            continue
+        names = [sym(v) if v.type == "sym_lit" else None for v in vals(vec)]
+        out.append((names.index("&"), True) if "&" in names else (len(names), False))
+    return out
+
+
+def accepted(ars, n):
+    return any(n == k or (var and n >= k) for k, var in ars)
+
+
+def verdict(e):
+    """What a change means to callers: (verdict, reason), or None when unchanged."""
+    status, private = e["status"], e.get("meta", {}).get("private")
+    who = " (private)" if private else ""
+    if status == "added":
+        return "additive", "new"
+    if status == "removed":
+        return ("compatible", "private, removed") if private else ("breaking", "removed")
+    if status == "renamed":
+        return "breaking", f"renamed from {e['from']}{who}"
+    if status != "modified":
+        return None
+    b, a = e.get("before", {}), e.get("after", {})
+    changed = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+    if e.get("kindBefore") != e["kind"]:
+        return "breaking", f"{e.get('kindBefore')} became {e['kind']}{who}"
+    if "arglists" in changed:
+        old, new = arities(b.get("arglists", [])), arities(a.get("arglists", []))
+        top = max([k for k, _ in old + new] or [0]) + 2
+        lost = [n for n in range(top) if accepted(old, n) and not accepted(new, n)]
+        gained = [n for n in range(top) if accepted(new, n) and not accepted(old, n)]
+        if lost:
+            return "breaking", f"no longer takes {', '.join(map(str, lost))} arg(s){who}"
+        if gained:
+            return "additive", f"now also takes {', '.join(map(str, gained))} arg(s)"
+        if changed == ["arglists"]:
+            return "compatible", "parameters renamed"
+    if any(k in changed for k in ("sig", "methods", "fields")):
+        return "breaking", f"{'/'.join(k for k in changed if k != 'body')} changed{who}"
+    if changed == ["body"] or set(changed) == {"body", "arglists"}:
+        return "behavior", "body changed"
+    return "compatible", f"{', '.join(changed)} changed"
+
+
+def reading_order(ents, rels):
+    """Changed entities, removals first, then dependencies before what depends on them."""
+    removed = sorted(e["id"] for e in ents if e["status"] == "removed")
+    todo = {e["id"] for e in ents if e["status"] in ("added", "modified", "renamed")}
+    deps = {i: {r["to"] for r in rels if r["from"] == i and r["to"] in todo and r["to"] != i and r["status"] != "removed"} for i in todo}
+    order = []
+    while todo:
+        ready = sorted(i for i in todo if not deps[i] & todo) or sorted(todo)[:1]
+        order += ready
+        todo -= set(ready)
+    return removed + order
 
 
 # ── Render ────────────────────────────────────────────────────────────────────
@@ -706,6 +902,73 @@ def query(repo, lang, qfile, exts):
             )
 
 
+# ── Review page ───────────────────────────────────────────────────────────────
+
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+VENDOR = ("cytoscape.min.js", "dagre.min.js", "cytoscape-dagre.js")
+
+
+def default_base(repo):
+    r = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip()
+    for b in ("main", "master"):
+        if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", b], capture_output=True).returncode == 0:
+            return b
+    return "HEAD"
+
+
+def applicable(repo):
+    """Built-in aspects whose language the repo holds, then the repo's own."""
+    files = Tree(repo).files(EXTS["clojure"] + [".toml"])
+    out = []
+    if any(Path(f).suffix in EXTS["clojure"] for f in files):
+        out += ["clj-calls", "clj-namespaces", "clj-public-api"]
+    if any(Path(f).name == "Cargo.toml" for f in files):
+        out += ["rust-modules", "rust-public-api"]
+    out += [d.name for d in sorted((repo / ".projections").glob("*/")) if custom_extractor(repo, d.name) and d.name not in out]
+    return out
+
+
+def page(docs, repo, label, editor):
+    """One self-contained HTML file: the viewer, its libraries and the data."""
+    for d in docs:
+        for e in d["entities"]:
+            if e.get("status", "unchanged") == "unchanged":
+                e.get("meta", {}).pop("src", None)
+    data = {"repo": repo.name, "root": str(repo), "range": label, "editor": editor, "docs": docs}
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    vendor = "".join(f"<script>{(ASSETS / 'vendor' / n).read_text()}</script>\n" for n in VENDOR)
+    title = f"{repo.name} · {label}".replace("&", "&amp;").replace("<", "&lt;")
+    html = (ASSETS / "viewer.html").read_text()
+    return html.replace("__TITLE__", title).replace("<!--VENDOR-->", vendor).replace("__DATA__", payload)
+
+
+def write_page(html, out, repo, open_it):
+    out = Path(out) if out else Path(tempfile.gettempdir()) / f"projection-{repo.name}.html"
+    out.write_text(html)
+    print(out)
+    if open_it:
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([opener, str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def review(repo, spec, aspects):
+    spec = spec or f"{default_base(repo)}..."
+    rb, ra = resolve_range(repo, spec)
+    aspects = aspects or applicable(repo)
+    if not aspects:
+        fail("no aspect applies here; pass --aspect")
+    tb, ta = Tree(repo, rb), Tree(repo, ra)
+    try:
+        docs = [compare(extract(repo, x, rb, tb), extract(repo, x, ra, ta)) for x in aspects]
+    finally:
+        tb.close()
+        ta.close()
+    docs.sort(key=lambda d: not d["order"])
+    return docs, spec + (" + working tree" if ra is None else "")
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
 
@@ -740,6 +1003,19 @@ def main():
     p.add_argument("file", nargs="?")
     p.add_argument("--format", choices=["auto", "mermaid", "markdown"], default="auto")
     p.add_argument("--all", action="store_true")
+    p = sub.add_parser("review", help="compare every applicable aspect and write one interactive HTML page")
+    p.add_argument("range", nargs="?", help="default: <default branch>... (merge-base against the working tree)")
+    p.add_argument("--aspect", action="append")
+    p.add_argument("-o", "--output")
+    p.add_argument("--open", action="store_true")
+    p.add_argument("--editor", default=os.environ.get("PROJECTION_EDITOR_URL"), help="link template, e.g. zed://file/{file}:{line}")
+    p.add_argument("--repo")
+    p = sub.add_parser("view", help="write the HTML page for saved extractions or comparisons")
+    p.add_argument("files", nargs="+")
+    p.add_argument("-o", "--output")
+    p.add_argument("--open", action="store_true")
+    p.add_argument("--editor", default=os.environ.get("PROJECTION_EDITOR_URL"))
+    p.add_argument("--repo")
     p = sub.add_parser("query")
     p.add_argument("lang")
     p.add_argument("query")
@@ -773,6 +1049,16 @@ def main():
         if fmt == "auto":
             fmt = "mermaid" if doc.get("relationships") else "markdown"
         sys.stdout.write(mermaid(doc, a.all) if fmt == "mermaid" else markdown(doc, a.all))
+    elif a.cmd == "review":
+        repo = repo_root(a.repo)
+        docs, label = review(repo, a.range, a.aspect)
+        write_page(page(docs, repo, label, a.editor), a.output, repo, a.open)
+    elif a.cmd == "view":
+        repo = repo_root(a.repo)
+        docs = [load(f) for f in a.files]
+        first = docs[0]
+        label = f"{first['before']} → {first['after']}" if "summary" in first else first.get("revision", "")
+        write_page(page(docs, repo, label, a.editor), a.output, repo, a.open)
     elif a.cmd == "query":
         exts = a.ext.split(",") if a.ext else EXTS.get(a.lang)
         if not exts:

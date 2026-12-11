@@ -28,7 +28,7 @@ working tree, so a new aspect can still read old revisions. `extract` prints one
 | `kind` | Required. A change of kind counts as a modification |
 | `group` | Optional. Mermaid subgraph and Markdown heading. A label inside its group drops the group prefix |
 | `data` | What a reviewer must notice when it changes: arglists, signatures, schemas. Any difference is a modification |
-| `meta` | Shown, never compared. Locations go here |
+| `meta` | Shown, never compared. The page reads `file`, `line`, `doc`, `private` (italic, softer verdicts) and `src` (the definition's text, diffed in the details panel) |
 | `previousIds` | Optional. Declares a rename, matched one-to-one |
 
 Entities and relationships are sorted and deduplicated after `extract` returns. The output
