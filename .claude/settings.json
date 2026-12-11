@@ -84,16 +84,15 @@
       "Bash(rm -rf ~ *)",
       "Bash(rm -rf $HOME *)",
       "Bash(sudo rm -rf / *)",
-      "Bash(sudo rm -rf /* *)"
+      "Bash(sudo rm -rf /* *)",
+      "Bash(weep *)",
+      "Bash(aws *)"
     ],
     "ask": [
-      "Bash(git commit *)",
       "Bash(git push *)",
       "Bash(gh pr merge *)",
       "Bash(docker push *)",
-      "Bash(npm publish *)",
-      "Bash(weep *)",
-      "Bash(aws *)"
+      "Bash(npm publish *)"
     ],
     "defaultMode": "auto"
   },
