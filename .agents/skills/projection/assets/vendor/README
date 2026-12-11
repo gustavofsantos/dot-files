@@ -1,5 +1,0 @@
-cytoscape 3.33.1 (MIT, The Cytoscape Consortium)
-dagre 0.8.5 (MIT, Chris Pettitt)
-cytoscape-dagre 2.5.0 (MIT, The Cytoscape Consortium)
-
-Copied unmodified from their npm packages; embedded into the HTML that `projection review` writes.
