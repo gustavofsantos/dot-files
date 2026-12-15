@@ -39,9 +39,9 @@ vim.keymap.set("n", "<leader>u", "<cmd>UndotreeToggle<cr>", { desc = "Toggle und
 vim.keymap.set("v", "<CR>", ":ReviewAdd<CR>",
   { desc = "Queue a review comment for selection", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>rx", "<cmd>ReviewClear<CR>",
-  { desc = "Drop every pending review comment", noremap = true, silent = true })
+  { desc = "Delete every open review comment", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>rd", "<cmd>ReviewDelete<CR>",
-  { desc = "Drop review comment near cursor", noremap = true, silent = true })
+  { desc = "Delete review comment near cursor", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>re", "<cmd>ReviewEdit<CR>",
   { desc = "Edit review comment near cursor", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>ro", "<cmd>ReviewList<CR>",

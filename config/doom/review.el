@@ -3,7 +3,7 @@
 ;; Review: annotate code where you read it and queue the notes for whatever
 ;; coding agent you are running next door. Port of nvim's after/plugin/review.lua.
 ;;
-;; Stateless: every comment lives in the `rvw' queue, keyed by workspace; this
+;; Stateless: every comment lives in `rvw' (bin/rvw, SQLite under .git/); this
 ;; only draws what the command reports and acts on it by id. A comment added
 ;; here, from a shell, or from nvim shows up in all of them.
 ;;
@@ -11,15 +11,13 @@
 ;;   1. Select a region, press RET (or SPC r a) -> an input buffer opens.
 ;;   2. Type the comment. C-c C-c / C-s queues it (`rvw add') and marks the
 ;;      line; C-c C-k cancels. ESC only leaves insert state.
-;;   3. The agent runs `rvw pull'. Pulled comments lose their mark on the next
-;;      refresh (buffer switch, save, focus, or SPC r r).
+;;   3. The agent runs `rvw pull' and resolves each comment. Resolved comments
+;;      lose their mark on the next refresh (buffer switch, save, focus, SPC r r).
 
 (require 'json)
 
 (defvar gs/review-command (or (getenv "RVW_CMD") "rvw")
   "The queue command. $RVW_CMD overrides it (e.g. a wrapper that passes --db).")
-
-(defconst gs/review-decisions '("comment" "approve" "request-changes"))
 
 (defface gs/review-sign '((t :inherit success))
   "Face of the mark on a line holding a queued review comment.")
@@ -64,21 +62,21 @@ stderr on failure. Synchronous: only for commands a keystroke waits on."
   "Comments (alists) from the JSON OUT of `rvw list --format json'."
   (when (and out (not (string-empty-p out)))
     (condition-case nil
-        (append (alist-get 'reviews (json-parse-string out :object-type 'alist
+        (append (alist-get 'comments (json-parse-string out :object-type 'alist
                                                         :array-type 'list
                                                         :null-object nil))
                 nil)
       (json-parse-error nil))))
 
 (defun gs/review--list-args (&optional file)
-  "Reads are --all-lanes: the editor is the whole-tree view, so a lane pin must
-never hide a note on the file you are looking at. It passes no --lane, so
-comments added here are unlaned."
-  (append '("list" "--format" "json" "--all-lanes")
+  (append '("list" "--format" "json")
           (when file (list "--file" file))))
 
 (defun gs/review--query (&optional file)
   (gs/review--decode (gs/review--run (gs/review--list-args file))))
+
+(defun gs/review--id (item)
+  (format "%s" (alist-get 'id item)))
 
 (defun gs/review--range (item)
   (let ((start (alist-get 'start_line item)) (end (alist-get 'end_line item)))
@@ -257,16 +255,13 @@ wins, else the nearest by distance. The queue is asked fresh every time."
             (setq best item best-dist dist)))))
     (or best (user-error "Review: no queued comment near point in this buffer"))))
 
-(defun gs/review-withdraw ()
-  "Withdraw the queued comment nearest point (`rvw reject' with a reason).
-Nothing in rvw is deleted; the comment leaves the queue but stays on record."
+(defun gs/review-delete ()
+  "Delete the queued comment nearest point (`rvw rm')."
   (interactive)
-  (let* ((item (gs/review--near-point))
-         (note (read-string (format "Withdraw %s, reason: " (gs/review--label item))
-                            "withdrawn: ")))
-    (gs/review--run (list "reject" (alist-get 'id item) "--note" note))
+  (let ((item (gs/review--near-point)))
+    (gs/review--run (list "rm" (gs/review--id item)))
     (gs/review-refresh)
-    (message "Review withdrew %s" (gs/review--label item))))
+    (message "Review deleted %s" (gs/review--label item))))
 
 (defun gs/review-edit ()
   "Rewrite the text of the queued comment nearest point."
@@ -279,7 +274,7 @@ Nothing in rvw is deleted; the comment leaves the queue but stays on record."
        (if (string-blank-p text)
            (message "Review: empty comment, left unchanged")
          (with-current-buffer source
-           (gs/review--run (list "edit" (alist-get 'id item) "--comment" text)))
+           (gs/review--run (list "edit" (gs/review--id item) "--comment" text)))
          (gs/review-refresh source)
          (message "Review updated %s" (gs/review--label item))))
      (alist-get 'comment item))))
@@ -297,8 +292,7 @@ comment; from there, SPC r e / SPC r d act on the one at point."
         (setq default-directory dir)
         (insert "Review queue\n\n")
         (dolist (item items)
-          (let ((tags (delq nil (list (when-let* ((a (alist-get 'author item))) (concat "@" a))
-                                      (when-let* ((l (alist-get 'lane item))) (concat "#" l))))))
+          (let ((tags (delq nil (list (when-let* ((a (alist-get 'author item))) (concat "@" a))))))
             (insert (format "%s:%d:%s. [%s] %s%s\n"
                             (alist-get 'path item) (alist-get 'start_line item)
                             (alist-get 'id item) (gs/review--range item)
@@ -307,23 +301,6 @@ comment; from there, SPC r e / SPC r d act on the one at point."
       (grep-mode)
       (goto-char (point-min))
       (pop-to-buffer (current-buffer)))))
-
-(defun gs/review-submit (decision)
-  "Submit a review with DECISION over this author's pending comments in the
-current lane. The CLI owns selection; the editor supplies only the decision
-and summary."
-  (interactive (list (completing-read "Decision: " gs/review-decisions nil t)))
-  (unless (member decision gs/review-decisions)
-    (user-error "Review: decision must be comment, approve, or request-changes"))
-  (let ((source (current-buffer)))
-    (gs/review--open-input
-     "Review summary"
-     (lambda (summary)
-       (unless (string-blank-p summary)
-         (let ((out (with-current-buffer source
-                      (gs/review--run (list "submit" "--decision" decision
-                                            "--summary" summary "--format" "ids")))))
-           (message "Review submitted %s" (string-trim out))))))))
 
 ;;; Refresh triggers: marks come from the queue, never from memory
 
@@ -344,6 +321,5 @@ and summary."
        :desc "Add comment"          :nv "a" #'gs/review-add
        :desc "List queue"           :n  "o" #'gs/review-list
        :desc "Edit comment"         :n  "e" #'gs/review-edit
-       :desc "Withdraw comment"     :n  "d" #'gs/review-withdraw
-       :desc "Refresh marks"        :n  "r" #'gs/review-refresh-all
-       :desc "Submit review"        :n  "s" #'gs/review-submit))
+       :desc "Delete comment"       :n  "d" #'gs/review-delete
+       :desc "Refresh marks"        :n  "r" #'gs/review-refresh-all))

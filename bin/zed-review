@@ -16,7 +16,7 @@
 # scratch Markdown file with `zed --existing --wait` and blocks until the tab is
 # closed. Save and close to queue it; close it empty to cancel.
 #
-# Usage: zed-review add | edit | withdraw | list | submit [DECISION]
+# Usage: zed-review add | edit | delete | list
 #
 # Environment:
 #   RVW_CMD            queue command (default: rvw)
@@ -25,7 +25,6 @@
 set -euo pipefail
 
 RVW=${RVW_CMD:-rvw}
-DECISIONS=(comment approve request-changes)
 
 die() {
   printf 'zed-review: %s\n' "$*" >&2
@@ -110,8 +109,8 @@ blank() {
 # tie. The queue is asked fresh every time.
 near_cursor() {
   local item
-  item=$(queue list --format json --all-lanes --file "$ZED_FILE" | jq -c --argjson line "${ZED_ROW:-1}" '
-    [(.reviews // [])[]
+  item=$(queue list --format json --file "$ZED_FILE" | jq -c --argjson line "${ZED_ROW:-1}" '
+    [(.comments // [])[]
       | . + {dist: (if $line >= .start_line and $line <= .end_line then 0
                     else ([($line - .start_line | fabs), ($line - .end_line | fabs)] | min) end)}]
     | sort_by(.dist) | first // empty')
@@ -156,63 +155,36 @@ cmd_edit() {
   echo "Review updated $(label "$item")"
 }
 
-# rvw deletes nothing: withdrawing is a reject with a reason, so the comment
-# leaves the queue but stays on record.
-cmd_withdraw() {
+cmd_delete() {
   need_file
-  local item id note
+  local item
   item=$(near_cursor)
-  id=$(jq -r .id <<<"$item")
-  printf 'Withdraw %s\n  %s\n' "$(label "$item")" "$(jq -r '.comment | split("\n") | first' <<<"$item")"
-  read -r -p "Reason [withdrawn]: " note || true
-  blank "$note" && note=withdrawn
-  queue reject "$id" --note "$note" >/dev/null
-  echo "Review withdrew $(label "$item")"
+  queue rm "$(jq -r .id <<<"$item")" >/dev/null
+  echo "Review deleted $(label "$item")"
 }
 
 # The workspace queue as path:line lines: ctrl-click one in the Zed terminal to
-# jump to it, then edit or withdraw the comment under the cursor.
+# jump to it, then edit or delete the comment under the cursor.
 cmd_list() {
   local out
-  out=$(queue list --format json --all-lanes)
-  if [[ $(jq '(.reviews // []) | length' <<<"$out") == 0 ]]; then
+  out=$(queue list --format json)
+  if [[ $(jq '(.comments // []) | length' <<<"$out") == 0 ]]; then
     echo "Review: the queue is empty for this workspace"
     return
   fi
-  jq -r '(.reviews // [])[]
-    | ([if .author then "@\(.author)" else empty end, if .lane then "#\(.lane)" else empty end] | join(" ")) as $who
+  jq -r '(.comments // [])[]
+    | (if .author then "@\(.author)" else "" end) as $who
     | "\(.path):\(.start_line): \(.id). [\(if .start_line == .end_line then .start_line else "\(.start_line)-\(.end_line)" end)] \(if $who == "" then "" else "\($who) " end)\(.comment | split("\n") | first)"' <<<"$out"
-}
-
-cmd_submit() {
-  local decision=${1:-}
-  if [[ -z $decision ]]; then
-    PS3="Decision: "
-    select decision in "${DECISIONS[@]}"; do
-      [[ -n $decision ]] && break
-    done
-  fi
-  [[ " ${DECISIONS[*]} " == *" $decision "* ]] ||
-    die "decision must be comment, approve, or request-changes"
-  local summary out
-  summary=$(input "review summary ($decision)")
-  if blank "$summary"; then
-    echo "Review: empty summary, nothing submitted"
-    return
-  fi
-  out=$(queue submit --decision "$decision" --summary "$summary" --format ids)
-  echo "Review submitted ${out//[[:space:]]/}"
 }
 
 case ${1:-} in
   add) cmd_add ;;
   edit) cmd_edit ;;
-  withdraw) cmd_withdraw ;;
+  delete) cmd_delete ;;
   list) cmd_list ;;
-  submit) shift; cmd_submit "$@" ;;
   -h | --help | "")
     sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"
     [[ -n ${1:-} ]] || exit 1
     ;;
-  *) die "unknown command: $1 (add, edit, withdraw, list, submit)" ;;
+  *) die "unknown command: $1 (add, edit, delete, list)" ;;
 esac

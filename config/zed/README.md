@@ -69,9 +69,8 @@ reads the selection from the task environment (`ZED_FILE`, `ZED_ROW`,
 |---|---|
 | visual `<CR>` | Queue a comment on the selection (`space r a` also works in normal mode) |
 | `<leader>re` | Edit the comment nearest the cursor |
-| `<leader>rd` | Withdraw it (`rvw reject` with a reason, as in the Doom port) |
+| `<leader>rd` | Delete it (`rvw rm`) |
 | `<leader>ro` location list | `path:line` list in the terminal; ctrl-click an entry to jump |
-| `:ReviewSubmit` | `space r s`: pick a decision, type the summary |
 
 Tests: `bats test_bin/zed-review.bats`.
 
