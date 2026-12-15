@@ -39,6 +39,6 @@ teardown() {
     -c "ReviewDelete" \
     -c "qa!"
   [ "$status" -eq 0 ]
-  run "$RVW" list
-  [ "$output" = "" ]
+  run "$RVW" list --format json
+  [ "$(jq '.comments | length' <<<"$output")" = 0 ]
 }

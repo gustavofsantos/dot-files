@@ -12,6 +12,10 @@ stored relative to the repository root.
 
 A comment is open, then pulled (handed to an agent), then done.
 
+For agents: run `rvw pull`, handle each comment (a change, or an answer when it
+asks a question), then `rvw resolve ID --note "..."`. Comments pulled earlier
+but never resolved: `rvw list --status pulled --format markdown`.
+
 Commands:
   add      --file F --lines N[-M] --comment TEXT [--code-file PATH|-] [--filetype FT]
   list     [--file F] [--status active|open|pulled|done|all] [--format text|json|markdown]
@@ -140,24 +144,31 @@ def markdown(item):
     out = [f"## {item['id']}. {item['file']}:{span(item)} ({item['status']}, {item['branch']})", ""]
     out += [item["comment"], ""]
     if item["code"]:
-        out += [f"```{item['filetype']}", item["code"], "```", ""]
+        out += [f"Code at {item['file']}:{span(item)} when commented (lines may have moved since):",
+                "", f"```{item['filetype']}", item["code"], "```", ""]
     if item["note"]:
         out += [f"Note: {item['note']}", ""]
     return "\n".join(out)
 
 
-def emit(repo, rows, fmt):
+def emit(repo, rows, fmt, empty=None):
     items = [record(repo, row) for row in rows]
-    if fmt == "json":
+    if not items and empty and fmt != "json":
+        print(empty)
+    elif fmt == "json":
         print(json.dumps({"comments": items}, indent=2))
     elif fmt == "markdown":
         print("\n".join(markdown(item) for item in items), end="")
         if any(item["status"] != "done" for item in items):
-            print("When a comment is handled: rvw resolve ID --note \"what you did\"")
+            print("When a comment is handled: rvw resolve ID --note \"what you did or the answer\"")
     else:
         for item in items:
             first = item["comment"].splitlines()[0] if item["comment"] else ""
             print(f"{item['id']}\t{item['status']}\t{item['file']}:{span(item)}\t{first}")
+
+
+def scope(repo, args):
+    return "" if args.all else f" on branch {repo.branch}"
 
 
 def select(db, repo, args, statuses):
@@ -197,7 +208,8 @@ def cmd_add(repo, db, args):
 
 
 def cmd_list(repo, db, args):
-    emit(repo, select(db, repo, args, STATUSES[args.status]), args.format)
+    emit(repo, select(db, repo, args, STATUSES[args.status]), args.format,
+         empty=f"No {args.status} comments{scope(repo, args)}.")
 
 
 def cmd_pull(repo, db, args):
@@ -205,7 +217,8 @@ def cmd_pull(repo, db, args):
     ids = [row["id"] for row in rows]
     db.executemany("UPDATE comments SET status = 'pulled', updated_at = ? WHERE id = ?",
                    [(now(), i) for i in ids])
-    emit(repo, [get(db, i) for i in ids], args.format)
+    emit(repo, [get(db, i) for i in ids], args.format,
+         empty=f"No open comments{scope(repo, args)}.")
 
 
 def cmd_show(repo, db, args):
@@ -225,6 +238,7 @@ def cmd_resolve(repo, db, args):
         get(db, ident)
         db.execute("UPDATE comments SET status = 'done', note = ?, updated_at = ? WHERE id = ?",
                    (args.note, now(), ident))
+        print(f"resolved {ident}")
 
 
 def cmd_rm(repo, db, args):
@@ -244,7 +258,7 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
 
-    add = sub.add_parser("add")
+    add = sub.add_parser("add", help="store a comment on a line range")
     add.add_argument("--file", required=True)
     add.add_argument("--lines", required=True)
     add.add_argument("--comment", required=True)
@@ -252,31 +266,31 @@ def parser():
     add.add_argument("--filetype")
     add.add_argument("--format", choices=["ids", "text", "json"], default="ids")
 
-    ls = sub.add_parser("list")
+    ls = sub.add_parser("list", help="show comments without changing them")
     ls.add_argument("--file")
     ls.add_argument("--status", choices=list(STATUSES), default="active")
     ls.add_argument("--format", choices=["text", "json", "markdown"], default="text")
     ls.add_argument("--all", action="store_true")
 
-    pull = sub.add_parser("pull")
+    pull = sub.add_parser("pull", help="print open comments for an agent and mark them pulled")
     pull.add_argument("--format", choices=["markdown", "json"], default="markdown")
     pull.add_argument("--all", action="store_true")
 
-    show = sub.add_parser("show")
+    show = sub.add_parser("show", help="print one comment")
     show.add_argument("id", type=int)
 
-    edit = sub.add_parser("edit")
+    edit = sub.add_parser("edit", help="rewrite a comment's text")
     edit.add_argument("id", type=int)
     edit.add_argument("--comment", required=True)
 
-    resolve = sub.add_parser("resolve")
+    resolve = sub.add_parser("resolve", help="mark comments done, with a note of what was done")
     resolve.add_argument("ids", type=int, nargs="+")
     resolve.add_argument("--note", default="")
 
-    rm = sub.add_parser("rm")
+    rm = sub.add_parser("rm", help="delete comments")
     rm.add_argument("ids", type=int, nargs="+")
 
-    clear = sub.add_parser("clear")
+    clear = sub.add_parser("clear", help="delete the open comments")
     clear.add_argument("--all", action="store_true")
     return p
 

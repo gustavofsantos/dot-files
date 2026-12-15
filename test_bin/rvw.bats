@@ -51,14 +51,15 @@ teardown() {
   [[ "$output" == *"rename"* ]]
   [[ "$output" == *"rvw resolve ID"* ]]
   run "$RVW" pull
-  [ "$output" = "" ]
+  [ "$output" = "No open comments on branch main." ]
 }
 
 @test "resolve closes a comment with a note and hides it from the default list" {
   "$RVW" add --file src/app.py --lines 1 --comment x >/dev/null
-  "$RVW" resolve 1 --note "done it"
+  run "$RVW" resolve 1 --note "done it"
+  [ "$output" = "resolved 1" ]
   run "$RVW" list
-  [ "$output" = "" ]
+  [ "$output" = "No active comments on branch main." ]
   run "$RVW" list --status done --format json
   [ "$(jq -r '.comments[0].note' <<<"$output")" = "done it" ]
 }
