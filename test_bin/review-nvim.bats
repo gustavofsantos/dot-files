@@ -42,3 +42,17 @@ teardown() {
   run "$RVW" list --format json
   [ "$(jq '.comments | length' <<<"$output")" = 0 ]
 }
+
+@test "the comment box opens below the selected lines" {
+  seq 1 20 >lines.txt
+  run env RVW_CMD="$RVW" NVIM_LOG_FILE="$TEST_ROOT/nvim.log" nvim --headless -u NONE \
+    --cmd "set lines=40 columns=100" \
+    -c "source $PLUGIN" \
+    -c "edit lines.txt" \
+    -c "3,7ReviewAdd" \
+    -c "lua io.stdout:write(vim.fn.win_screenpos(0)[1] .. '\n')" \
+    -c "qa!"
+  [ "$status" -eq 0 ]
+  # the top border sits on screen row 8, right under line 7
+  [ "${lines[-1]}" -eq 8 ]
+}

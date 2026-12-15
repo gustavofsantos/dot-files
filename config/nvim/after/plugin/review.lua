@@ -222,7 +222,24 @@ end
 --- @param on_save fun(text: string) called with the typed text if saved via <C-s>
 --- @param initial_lines string[]? pre-fill the input with existing text (edit mode)
 --- @param title string? override the floating window title
-local function open_input(on_save, initial_lines, title)
+--- @param range integer[]? {first, last} buffer lines to keep visible: the box
+---   opens below the last one, or above the first when there is no room below
+local function open_input(on_save, initial_lines, title, range)
+  local placement = { relative = "cursor", row = 1, col = 0 }
+  if range then
+    local source = vim.api.nvim_get_current_win()
+    local below = vim.fn.screenpos(source, range[2], 1).row
+    local above = vim.fn.screenpos(source, range[1], 1).row
+    local col = vim.api.nvim_win_get_position(source)[2]
+    local box = 6 + 2 -- height plus border
+    local bottom = vim.o.lines - vim.o.cmdheight
+    if below > 0 and below + box <= bottom then
+      placement = { relative = "editor", row = below, col = col }
+    elseif above > box then
+      placement = { relative = "editor", row = above - 1 - box, col = col }
+    end
+  end
+
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = "markdown"
   vim.bo[buf].buftype = "nofile"
@@ -236,9 +253,9 @@ local function open_input(on_save, initial_lines, title)
   local height = 6
 
   local win = vim.api.nvim_open_win(buf, true, {
-    relative = "cursor",
-    row = 1,
-    col = 0,
+    relative = placement.relative,
+    row = placement.row,
+    col = placement.col,
     width = width,
     height = height,
     style = "minimal",
@@ -326,7 +343,7 @@ function M.add(start_line, end_line)
       string.format("Review queued %s: %s:%s", vim.trim(out), vim.fn.fnamemodify(path, ":t"), range),
       vim.log.levels.INFO
     )
-  end)
+  end, nil, nil, { start_line, end_line })
 end
 
 --- Find the queued comment closest to the cursor in the current buffer: an
