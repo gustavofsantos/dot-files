@@ -200,12 +200,46 @@ function M.disable()
   stop_watchers()
 end
 
---- Apply the system appearance once, synchronously, then keep following it.
---- Call before `:colorscheme` so startup loads the right variant only once.
+-- Last detected appearance, so startup never waits on gdbus/gsettings/defaults
+-- (each can block up to `timeout_ms`).
+local cache_file = vim.fn.stdpath("state") .. "/system_theme"
+
+local function read_cache()
+  local f = io.open(cache_file, "r")
+  if not f then
+    return nil
+  end
+  local v = f:read("*l")
+  f:close()
+  return (v == "dark" or v == "light") and v or nil
+end
+
+local function write_cache(bg)
+  if read_cache() == bg then
+    return
+  end
+  vim.fn.mkdir(vim.fn.stdpath("state"), "p")
+  local f = io.open(cache_file, "w")
+  if f then
+    f:write(bg, "\n")
+    f:close()
+  end
+end
+
+--- Apply the cached appearance at once (no process spawned), refresh it in the
+--- background, then keep following the system. Call before `:colorscheme` so
+--- startup loads the right variant only once; when the system changed since
+--- the last run the scheme is re-sourced once, a moment after startup.
 function M.setup(opts)
   config = vim.tbl_extend("force", config, opts or {})
 
-  apply(M.detect())
+  apply(read_cache())
+  M.detect_async(function(bg)
+    if bg then
+      write_cache(bg)
+      apply(bg)
+    end
+  end)
 
   state.augroup = vim.api.nvim_create_augroup("system_theme", { clear = true })
   vim.api.nvim_create_autocmd("FocusGained", {

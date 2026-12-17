@@ -91,7 +91,9 @@ end
 --- @param cwd string
 --- @param on_stdout fun(stdout: string)
 local function run_async(args, cwd, on_stdout)
-  if not executable() then
+  -- Silent when missing: this rides on BufEnter, so an error here would repeat
+  -- on every buffer switch (and is a wasted `executable` lookup each time).
+  if vim.fn.executable(M.cmd) ~= 1 then
     return
   end
   local cmd = { M.cmd }
@@ -187,6 +189,11 @@ function M.refresh(bufnr)
   local path = vim.api.nvim_buf_get_name(bufnr)
   if path == "" then
     vim.api.nvim_buf_clear_namespace(bufnr, M._ns, 0, -1)
+    return
+  end
+  -- Terminals, help, quickfix, oil://... never hold review comments: do not
+  -- spawn a process for them on every BufEnter.
+  if vim.bo[bufnr].buftype ~= "" or path:match("^%a[%w+.-]*://") then
     return
   end
 

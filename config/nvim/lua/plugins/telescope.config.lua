@@ -2,10 +2,6 @@ local theme = 'ivy'
 
 local telescope = require("telescope")
 local actions = require('telescope.actions')
-local pickers = require("telescope.pickers")
-local finders = require("telescope.finders")
-local sorters = require("telescope.sorters")
-local action_state = require("telescope.actions.state")
 
 telescope.setup({
   defaults = {
@@ -111,6 +107,11 @@ telescope.setup({
 })
 
 local function terminals()
+  -- Required here, not at startup: only this picker needs them.
+  local pickers = require("telescope.pickers")
+  local finders = require("telescope.finders")
+  local sorters = require("telescope.sorters")
+  local action_state = require("telescope.actions.state")
   local bufs = vim.api.nvim_list_bufs()
   local results = {}
   for _, buf in ipairs(bufs) do
