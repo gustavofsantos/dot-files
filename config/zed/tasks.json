@@ -85,8 +85,8 @@
     "show_command": false,
   },
   {
-    "label": "review: withdraw",
-    "command": "zed-review withdraw",
+    "label": "review: delete",
+    "command": "zed-review delete",
     "reveal": "always",
     "hide": "on_success",
     "show_command": false,
@@ -96,13 +96,6 @@
     "command": "zed-review list",
     "reveal": "always",
     "show_summary": false,
-    "show_command": false,
-  },
-  {
-    "label": "review: submit",
-    "command": "zed-review submit",
-    "reveal": "always",
-    "hide": "on_success",
     "show_command": false,
   },
 ]

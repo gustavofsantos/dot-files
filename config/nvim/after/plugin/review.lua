@@ -11,8 +11,11 @@
 ---   2. Type your comment. <C-s> queues it (`rvw add`) and drops a sign in
 ---      the sign column; <C-c> cancels. <Esc> only leaves insert mode -- it
 ---      never throws the text away.
----   3. The agent runs `rvw pull`, which dequeues everything and hands it
----      over. Pulled comments disappear from the signs on the next refresh.
+---   3. The agent runs `rvw pull` and resolves each comment with a note.
+---      Resolved comments disappear from the signs on the next refresh.
+---
+--- `rvw` is bin/rvw in the dotfiles: SQLite under .git/, shared by worktrees,
+--- scoped to the current branch.
 ---
 --- @class Review
 local M = {}
@@ -25,7 +28,6 @@ local M = {}
 --- @field end_line integer
 --- @field comment string
 --- @field status string
---- @field lane string?
 --- @field author string?
 
 M._ns = vim.api.nvim_create_namespace("review")
@@ -35,7 +37,6 @@ M._ns = vim.api.nvim_create_namespace("review")
 M.cmd = vim.env.RVW_CMD or "rvw"
 
 local SIGN_TEXT = "💬"
-local REVIEW_DECISIONS = { "comment", "approve", "request-changes" }
 
 vim.api.nvim_set_hl(0, "ReviewSign", { link = "DiagnosticSignInfo", default = true })
 
@@ -57,8 +58,7 @@ local function executable()
   end
   vim.notify(
     string.format(
-      "Review: `%s` is not on $PATH -- run `make install` in ~/Projects/rvw"
-        .. " (or `go install github.com/gustavofsantos/rvw/cmd/rvw@latest`)",
+      "Review: `%s` is not on $PATH -- run scripts/link-bin-files.sh in the dotfiles",
       M.cmd
     ),
     vim.log.levels.ERROR
@@ -134,17 +134,16 @@ local function decode(out)
   if not ok or type(decoded) ~= "table" then
     return {}
   end
-  return decoded.reviews or {}
+  for _, item in ipairs(decoded.comments or {}) do
+    item.id = tostring(item.id)
+  end
+  return decoded.comments or {}
 end
 
---- Reads are deliberately `--all-lanes`: one tree can carry several branches at
---- once, and the editor is your whole-tree view of them, so a lane pin must
---- never hide a note on the file you are looking at. `rvw` reads no environment
---- and the editor passes no `--lane`, so comments added here are unlaned.
 --- @param file string? absolute path to scope the query to one file
 --- @return string[] args
 local function list_args(file)
-  local args = { "list", "--format", "json", "--all-lanes" }
+  local args = { "list", "--format", "json" }
   if file then
     vim.list_extend(args, { "--file", file })
   end
@@ -159,7 +158,7 @@ local function query(file)
 end
 
 --- vim.json.decode maps JSON null to vim.NIL -- a userdata, and so TRUTHY in Lua.
---- Optional record fields (lane, author) must go through this or a nil check
+--- Optional record fields (author) must go through this or a nil check
 --- passes and the concatenation blows up.
 --- @param value any
 --- @return any? value  nil when the field was absent or JSON null
@@ -230,7 +229,24 @@ end
 --- @param on_save fun(text: string) called with the typed text if saved via <C-s>
 --- @param initial_lines string[]? pre-fill the input with existing text (edit mode)
 --- @param title string? override the floating window title
-local function open_input(on_save, initial_lines, title)
+--- @param range integer[]? {first, last} buffer lines to keep visible: the box
+---   opens below the last one, or above the first when there is no room below
+local function open_input(on_save, initial_lines, title, range)
+  local placement = { relative = "cursor", row = 1, col = 0 }
+  if range then
+    local source = vim.api.nvim_get_current_win()
+    local below = vim.fn.screenpos(source, range[2], 1).row
+    local above = vim.fn.screenpos(source, range[1], 1).row
+    local col = vim.api.nvim_win_get_position(source)[2]
+    local box = 6 + 2 -- height plus border
+    local bottom = vim.o.lines - vim.o.cmdheight
+    if below > 0 and below + box <= bottom then
+      placement = { relative = "editor", row = below, col = col }
+    elseif above > box then
+      placement = { relative = "editor", row = above - 1 - box, col = col }
+    end
+  end
+
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = "markdown"
   vim.bo[buf].buftype = "nofile"
@@ -244,9 +260,9 @@ local function open_input(on_save, initial_lines, title)
   local height = 6
 
   local win = vim.api.nvim_open_win(buf, true, {
-    relative = "cursor",
-    row = 1,
-    col = 0,
+    relative = placement.relative,
+    row = placement.row,
+    col = placement.col,
     width = width,
     height = height,
     style = "minimal",
@@ -334,7 +350,7 @@ function M.add(start_line, end_line)
       string.format("Review queued %s: %s:%s", vim.trim(out), vim.fn.fnamemodify(path, ":t"), range),
       vim.log.levels.INFO
     )
-  end)
+  end, nil, nil, { start_line, end_line })
 end
 
 --- Find the queued comment closest to the cursor in the current buffer: an
@@ -371,7 +387,7 @@ function M.delete_at_cursor()
     vim.notify("Review: no queued comment near the cursor in this buffer", vim.log.levels.WARN)
     return
   end
-  if not run({ "drop", item.id }) then
+  if not run({ "rm", item.id }) then
     return
   end
   M.refresh()
@@ -421,11 +437,8 @@ function M.list()
   local loclist = {}
   for _, item in ipairs(items) do
     local first = vim.split(item.comment, "\n", { plain = true })[1] or ""
-    local tags = {}
-    local author, lane = present(item.author), present(item.lane)
-    if author then table.insert(tags, "@" .. author) end
-    if lane then table.insert(tags, "#" .. lane) end
-    local who = #tags > 0 and (table.concat(tags, " ") .. " ") or ""
+    local author = present(item.author)
+    local who = author and ("@" .. author .. " ") or ""
     table.insert(loclist, {
       filename = item.path,
       lnum = item.start_line,
@@ -438,7 +451,7 @@ function M.list()
   vim.cmd("lopen")
 end
 
---- Drop every pending comment in this workspace.
+--- Delete every open comment on this branch.
 function M.clear()
   local out = run({ "clear" })
   if not out then
@@ -448,51 +461,11 @@ function M.clear()
   vim.notify("Review: " .. vim.trim(out), vim.log.levels.INFO)
 end
 
---- Submit an optional review over this author's pending comments in the exact
---- current lane. The CLI owns selection; the editor supplies only the overall
---- decision and summary, so this plugin stays stateless.
---- @param decision string comment | approve | request-changes
-function M.submit(decision)
-  if not vim.tbl_contains(REVIEW_DECISIONS, decision) then
-    vim.notify(
-      "Review: decision must be comment, approve, or request-changes",
-      vim.log.levels.ERROR
-    )
-    return
-  end
-
-  open_input(function(summary)
-    if vim.trim(summary) == "" then
-      return
-    end
-    local out = run({
-      "submit",
-      "--decision", decision,
-      "--summary", summary,
-      "--format", "ids",
-    })
-    if not out then
-      return
-    end
-    vim.notify("Review submitted " .. vim.trim(out), vim.log.levels.INFO)
-  end, nil, " Review summary  (<C-s> submit · <C-c> cancel) ")
-end
-
 vim.api.nvim_create_user_command("ReviewAdd", function(opts)
   M.add(opts.line1, opts.line2)
 end, {
   range = true,
   desc = "Queue a review comment for the current line or visual selection",
-})
-
-vim.api.nvim_create_user_command("ReviewSubmit", function(opts)
-  M.submit(opts.args)
-end, {
-  nargs = 1,
-  complete = function()
-    return REVIEW_DECISIONS
-  end,
-  desc = "Submit an optional review over your pending comments in the current lane",
 })
 
 vim.api.nvim_create_user_command("ReviewList", function()
@@ -516,7 +489,7 @@ end, {
 vim.api.nvim_create_user_command("ReviewClear", function()
   M.clear()
 end, {
-  desc = "Drop every pending review comment in this workspace",
+  desc = "Delete every open review comment on this branch",
 })
 
 vim.api.nvim_create_user_command("ReviewRefresh", function()

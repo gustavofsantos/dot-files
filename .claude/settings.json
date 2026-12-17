@@ -41,8 +41,6 @@
       "Bash(wc *)",
       "Bash(yq *)",
       "Bash(tmux *)",
-      "Bash(claude-run *)",
-      "Bash(claude-sessions *)",
       "Bash(brew info *)",
       "Bash(brew list *)",
       "Bash(npm *)",
@@ -64,6 +62,7 @@
       "Bash(head *)",
       "Bash(tail *)",
       "Bash(sed *)",
+      "Bash(rvw *)",
       "ExitPlanMode(*)",
       "WebFetch(domain:*)",
       "WebSearch"
@@ -84,12 +83,12 @@
       "Bash(rm -rf ~ *)",
       "Bash(rm -rf $HOME *)",
       "Bash(sudo rm -rf / *)",
-      "Bash(sudo rm -rf /* *)",
-      "Bash(weep *)",
-      "Bash(aws *)"
+      "Bash(sudo rm -rf /* *)"
     ],
     "ask": [
       "Bash(git push *)",
+      "Bash(weep *)",
+      "Bash(aws *)",
       "Bash(gh pr merge *)",
       "Bash(docker push *)",
       "Bash(npm publish *)"

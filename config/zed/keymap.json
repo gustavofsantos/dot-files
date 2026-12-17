@@ -145,9 +145,8 @@
       // rvw review queue (after/plugin/review.lua, bin/zed-review)
       "space r a": ["task::Spawn", { "task_name": "review: add" }],
       "space r e": ["task::Spawn", { "task_name": "review: edit" }],
-      "space r d": ["task::Spawn", { "task_name": "review: withdraw" }],
+      "space r d": ["task::Spawn", { "task_name": "review: delete" }],
       "space r o": ["task::Spawn", { "task_name": "review: list" }],
-      "space r s": ["task::Spawn", { "task_name": "review: submit" }],
 
       // flash: s jumps by labels, S grows a syntax-node selection
       "s": "vim::HelixJumpToWord",

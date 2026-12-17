@@ -6,7 +6,6 @@ SAVEHIST=100000
 # C-d also scrolls tmux copy-mode, and a pane that left copy-mode gets it.
 setopt IGNORE_EOF
 
-autoload -Uz compinit && compinit
 setopt APPEND_HISTORY
 setopt SHARE_HISTORY
 setopt HIST_IGNORE_DUPS
@@ -70,6 +69,7 @@ if [ -s "$NVM_DIR/nvm.sh" ]; then source "$NVM_DIR/nvm.sh"; fi
 if [ -s "$NVM_DIR/bash_completion" ]; then source "$NVM_DIR/bash_completion"; fi
 if [ -e "$HOME/.turso" ]; then . "$HOME/.turso/env"; fi
 if [ -e "$HOME/.zshlocal" ]; then source "$HOME/.zshlocal"; fi
+[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
 
 # mac
 if [[ -f /opt/homebrew/opt/fzf/shell/key-bindings.zsh ]]; then

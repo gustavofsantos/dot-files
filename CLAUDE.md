@@ -288,83 +288,38 @@ branch and path) and from tmux through `tmux-worktree`:
 
 `gitmaster worktree` also takes `--repo <path>` and, for `list`/`branches`, `--repos-from <file|->` (one folder per line). It never reads `~/.projects` itself: `project-dirs` pipes the list in. All need `gitmaster` on `PATH`. Tests: `bats test_bin/git-worktree.bats test_bin/project-dirs.bats test_bin/tmux-worktree.bats`.
 
-## Review queue
+## Review queue (`rvw`)
 
-`bin/review` is a per-workspace queue of code review comments, written where you read the
-code and pulled by whatever agent you are running next door. It replaced the old
-`agent-comments.lua` "write comments, flush a prompt, paste it into the agent" loop: there
-is no flush and no clipboard hop anymore — a comment is queued the moment you write it, and
-the agent takes it from the queue.
+`bin/rvw` holds code review comments written where you read the code, for the agent next
+door to pick up. You select a region in the editor and type a comment. The agent runs
+`rvw pull` and resolves each comment with a note.
 
-`bin/review` is now legacy: its successor is `rvw` (Go + SQLite, `~/Projects/rvw`,
-installed with `make install` into `~/go/bin/rvw`, store `~/.local/share/rvw/rvw.db`),
-which keeps the same subcommands and flags but reads no environment variables — lane,
-author, workspace and store are flags only. The editor plugin and the agent side both
-target `rvw`; `bin/review` stays only until any pending `~/.reviews` notes are drained. The
-rest of this section describes the shared model and the legacy script.
+Storage is SQLite at `<git-common-dir>/rvw.db` (`git rev-parse --git-common-dir`), so all
+worktrees of a repository share one store. A comment belongs to the branch it was written
+on, and commands see only the current branch unless given `--all`. Paths are stored
+relative to the repository root. A comment goes `open` → `pulled` → `done`.
 
-The queue is the single source of truth. `config/nvim/after/plugin/review.lua` keeps **no**
-copy of it: it shells out to `rvw` for every read and acts on comments by id, so a
-comment added from nvim, from a shell, or from another nvim instance shows up in all of
-them. Signs are redrawn from `rvw list --format json --all-lanes --file <path>` (async, on
-`BufEnter`/`BufWritePost`/`FocusGained`, or `:ReviewRefresh`).
-
-| Piece | What it does |
+| Command | What it does |
 |---|---|
-| `review add` | Enqueue a comment on a file range, stamped with its lane and author. Code is snapshotted at add time — from disk, or from `--code-file -` when the editor holds unsaved changes (pipe the whole buffer, `--lines` slices it) |
-| `review list` / `count` | Inspect the queue without dequeuing (`--file` scopes to one file — this is what draws the editor's signs; `--status pending\|pulled\|done\|rejected\|open\|all`; `--format text\|json\|ids\|count\|markdown`) |
-| `review pull` | **Dequeue** and print, markdown by default. Pulled comments leave the queue, so no note is ever worked twice; `--peek` reads without draining, `--limit`/`--id` take a subset |
-| `review resolve` / `reject` | Record what became of a comment and who decided. `reject` requires `--note` — a silent decline is the thing this prevents. A decided comment cannot be re-decided |
-| `review show` / `edit` / `drop` / `clear` | Act on queued comments by id, or drop them in bulk |
-| `review workspaces` / `path` | Where comments are waiting, and which file backs this workspace's queue |
+| `rvw add --file F --lines N[-M] --comment TEXT` | Store a comment with a snapshot of the lines, read from disk or from `--code-file -` (the editor pipes the whole buffer, so unsaved edits count) |
+| `rvw list` | Comments not yet done (`--file`, `--status active\|open\|pulled\|done\|all`, `--format text\|json\|markdown`). The editors draw their signs from `--format json --file` |
+| `rvw pull` | Print the open comments as Markdown (or `--format json`) and mark them pulled, so none is handed over twice |
+| `rvw resolve ID… [--note]` | Mark done, with what was done |
+| `rvw show` / `edit` / `rm` / `clear` | Act on one comment by id; `clear` deletes the open ones |
 
-A comment's life is `pending` → `pulled` → `done` | `rejected`; `open` selects everything
-raised but not yet decided. `pull` says a comment was handed over, `resolve`/`reject` say
-what became of it — that pair is the accountability record, and it is why `clear`/`drop`
-(which delete with no decision) are forbidden to agents.
+The editors keep no copy of the comments: they shell out to `rvw` (or `$RVW_CMD`) for every
+read and act by id.
 
-Workspace resolution: `--workspace PATH` (accepted before or after the subcommand), then
-`$REVIEW_WORKSPACE`, then the git toplevel of `$PWD` (so each worktree is its own queue),
-then `$PWD`.
+- Neovim: `config/nvim/after/plugin/review.lua`. Visual `<CR>` adds (it also works on the
+  right side of `:DiffviewOpen`, which is the real file), `<leader>r` prefix for
+  `o` list, `e` edit, `d` delete, `x` clear, `r` refresh. Signs are redrawn on
+  `BufEnter`/`BufWritePost`/`FocusGained`. Tests: `bats test_bin/review-nvim.bats`.
+- Doom Emacs: `config/doom/review.el`, same model, marks in the fringe, `SPC r` prefix.
+- Zed: `bin/zed-review`, run as tasks from `config/zed/tasks.json`. No signs (Zed has no
+  gutter API). Tests: `bats test_bin/zed-review.bats`.
 
-**Lanes** divide a single workspace, because one working tree can carry several branches at
-once (GitButler). A comment records its lane (`--lane NAME`, else `$REVIEW_LANE`) and a
-pinned session sees only that lane. Scoping is deliberately **strict**: a pull pinned to a
-lane never takes an unlaned comment or another lane's, since `pull` dequeues and a comment
-swallowed by the wrong session is a comment lost. An empty pinned pull says on stderr how
-many are waiting elsewhere, so nothing starves quietly; `--all-lanes` widens it, and an
-unpinned session (the editor) sees everything. Authorship works the same way: `--author
-WHO`, else `$REVIEW_AUTHOR` (what an agent sets), else `$USER` — so a comment from nvim is
-attributed to you and one from a reviewing agent to it. The store is `$REVIEW_HOME` (default `~/.reviews`)`/<workspace-slug>/queue.json`,
-one JSON file per workspace, written atomically under an `flock` so concurrent editors and
-agents cannot lose a comment. Ids (`r1`, `r2`, …) are per-workspace and never reused. Pulled
-comments stay in the file as a bounded archive (`list --status pulled`), which is why they
-survive a `clear` of the pending queue.
-
-Editor commands: `:ReviewAdd` (range-aware, `<CR>` in Visual mode), `:ReviewList`
-(`<leader>co`), `:ReviewEdit` (`<leader>ce`), `:ReviewDelete` (`<leader>cd`), `:ReviewClear`
-(`<leader>cx`), `:ReviewRefresh` (`<leader>cr`), `:ReviewSubmit <decision>`. `$RVW_CMD`
-overrides which binary the plugin calls (default `rvw`) — e.g. a wrapper running
-`rvw --db <scratch>.db "$@"` to test against a throwaway store. The editor passes no
-`--lane`, so comments added from nvim are unlaned. Tests: `bats test_bin/review-nvim.bats`.
-
-Doom Emacs has a port, `config/doom/review.el` (loaded from `config.el`): same stateless
-model and `$RVW_CMD`, marks in the right fringe (right margin under `-nw`), input buffer
-saved with `C-c C-c`/`C-s`, list in a `grep-mode` buffer. Keys: visual `RET` adds, `SPC r`
-prefix for `a`dd/`o` list/`e`dit/`d` withdraw/`r`efresh/`s`ubmit. `rvw` has no `drop` or
-`clear`, so "delete" is a withdraw (`rvw reject ID --note`) and there is no clear.
-
-Zed has a port too, `bin/zed-review`, run as Zed tasks from `config/zed/tasks.json`. Zed
-has no gutter API, so it draws no signs. It reads the selection from the task environment
-(`ZED_FILE`, `ZED_ROW`, `ZED_SELECTED_TEXT`) and takes the comment text in a Zed tab opened
-with `zed --existing --wait`. Delete is a withdraw (`rvw reject --note`), as in Doom. Tests:
-`bats test_bin/zed-review.bats`.
-
-On the agent side, the `rvw` plugin (`/plugin install rvw@rvw`, skill `rvw:rvw`, source in
-`~/Projects/rvw/skills/rvw/`) covers both directions: working the queue (`rvw pull`, then
-`resolve`/`reject` by id) and reviewing code to leave comments for another agent
-(`rvw add` + `rvw submit`). Nothing in this repo wraps it. Legacy script tests:
-`bats test_bin/review.bats`.
+`rvw` tests: `bats test_bin/rvw.bats`. `~/go/bin` comes before `~/.bin` on `PATH`, so an
+old Go `rvw` installed there shadows this one.
 
 ## GitButler provenance hooks
 

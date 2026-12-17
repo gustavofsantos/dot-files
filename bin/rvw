@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""
+rvw — review comments on code, queued for a coding agent.
+
+You select a region in the editor and write a comment; the agent pulls the
+comments, works them, and resolves each one with a note.
+
+Comments live in SQLite at <git-common-dir>/rvw.db, so every worktree of a
+repository shares one store. A comment belongs to the branch it was written on,
+and commands see only the current branch unless given --all. File paths are
+stored relative to the repository root.
+
+A comment is open, then pulled (handed to an agent), then done.
+
+For agents: run `rvw pull`, handle each comment (a change, or an answer when it
+asks a question), then `rvw resolve ID --note "..."`. Comments pulled earlier
+but never resolved: `rvw list --status pulled --format markdown`.
+
+Commands:
+  add      --file F --lines N[-M] --comment TEXT [--code-file PATH|-] [--filetype FT]
+  list     [--file F] [--status active|open|pulled|done|all] [--format text|json|markdown]
+  pull     [--format markdown|json]   print open comments and mark them pulled
+  show     ID
+  edit     ID --comment TEXT
+  resolve  ID... [--note TEXT]
+  rm       ID...
+  clear    delete open comments
+
+list, pull and clear take --all to cover every branch.
+"""
+
+import argparse
+import getpass
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS comments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  branch     TEXT NOT NULL,
+  file       TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line   INTEGER NOT NULL,
+  comment    TEXT NOT NULL,
+  code       TEXT NOT NULL DEFAULT '',
+  filetype   TEXT NOT NULL DEFAULT '',
+  author     TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'pulled', 'done')),
+  note       TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comments_branch_file ON comments (branch, file);
+"""
+
+STATUSES = {
+    "active": ("open", "pulled"),
+    "open": ("open",),
+    "pulled": ("pulled",),
+    "done": ("done",),
+    "all": ("open", "pulled", "done"),
+}
+
+
+def die(message):
+    print(f"rvw: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def git(*args):
+    res = subprocess.run(["git", *args], capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+class Repo:
+    def __init__(self):
+        self.root = git("rev-parse", "--show-toplevel")
+        if not self.root:
+            die("not inside a git repository")
+        common = git("rev-parse", "--git-common-dir")
+        self.db_path = os.path.join(os.path.abspath(common), "rvw.db")
+        self.branch = git("symbolic-ref", "--short", "-q", "HEAD") or git(
+            "rev-parse", "--short", "HEAD") or "HEAD"
+
+    def relative(self, path):
+        absolute = os.path.realpath(os.path.abspath(path))
+        root = os.path.realpath(self.root)
+        if os.path.commonpath([absolute, root]) != root:
+            die(f"{path} is outside the repository {self.root}")
+        return os.path.relpath(absolute, root)
+
+    def connect(self):
+        db = sqlite3.connect(self.db_path, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript(SCHEMA)
+        return db
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_lines(text):
+    try:
+        start, _, end = text.partition("-")
+        start, end = int(start), int(end or start)
+    except ValueError:
+        die(f"--lines must be N or N-M, got {text!r}")
+    if start < 1 or end < 1:
+        die("--lines must be positive")
+    return min(start, end), max(start, end)
+
+
+def snapshot(path, code_file, start, end):
+    try:
+        if code_file == "-":
+            text = sys.stdin.read()
+        else:
+            with open(code_file or path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+    except OSError:
+        return ""
+    return "\n".join(text.splitlines()[start - 1:end])
+
+
+def record(repo, row):
+    item = dict(row)
+    item["path"] = os.path.join(repo.root, item["file"])
+    return item
+
+
+def span(item):
+    if item["start_line"] == item["end_line"]:
+        return str(item["start_line"])
+    return f"{item['start_line']}-{item['end_line']}"
+
+
+def markdown(item):
+    out = [f"## {item['id']}. {item['file']}:{span(item)} ({item['status']}, {item['branch']})", ""]
+    out += [item["comment"], ""]
+    if item["code"]:
+        out += [f"Code at {item['file']}:{span(item)} when commented (lines may have moved since):",
+                "", f"```{item['filetype']}", item["code"], "```", ""]
+    if item["note"]:
+        out += [f"Note: {item['note']}", ""]
+    return "\n".join(out)
+
+
+def emit(repo, rows, fmt, empty=None):
+    items = [record(repo, row) for row in rows]
+    if not items and empty and fmt != "json":
+        print(empty)
+    elif fmt == "json":
+        print(json.dumps({"comments": items}, indent=2))
+    elif fmt == "markdown":
+        print("\n".join(markdown(item) for item in items), end="")
+        if any(item["status"] != "done" for item in items):
+            print("When a comment is handled: rvw resolve ID --note \"what you did or the answer\"")
+    else:
+        for item in items:
+            first = item["comment"].splitlines()[0] if item["comment"] else ""
+            print(f"{item['id']}\t{item['status']}\t{item['file']}:{span(item)}\t{first}")
+
+
+def scope(repo, args):
+    return "" if args.all else f" on branch {repo.branch}"
+
+
+def select(db, repo, args, statuses):
+    sql = f"SELECT * FROM comments WHERE status IN ({','.join('?' * len(statuses))})"
+    params = list(statuses)
+    if not args.all:
+        sql += " AND branch = ?"
+        params.append(repo.branch)
+    if getattr(args, "file", None):
+        sql += " AND file = ?"
+        params.append(repo.relative(args.file))
+    return db.execute(sql + " ORDER BY id", params).fetchall()
+
+
+def get(db, ident):
+    row = db.execute("SELECT * FROM comments WHERE id = ?", (ident,)).fetchone()
+    if not row:
+        die(f"no comment {ident}")
+    return row
+
+
+def cmd_add(repo, db, args):
+    start, end = parse_lines(args.lines)
+    if not args.comment.strip():
+        die("--comment is empty")
+    stamp = now()
+    cur = db.execute(
+        "INSERT INTO comments (branch, file, start_line, end_line, comment, code, filetype,"
+        " author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (repo.branch, repo.relative(args.file), start, end, args.comment,
+         snapshot(args.file, args.code_file, start, end), args.filetype or "",
+         getpass.getuser(), stamp, stamp))
+    if args.format == "ids":
+        print(cur.lastrowid)
+    else:
+        emit(repo, [get(db, cur.lastrowid)], args.format)
+
+
+def cmd_list(repo, db, args):
+    emit(repo, select(db, repo, args, STATUSES[args.status]), args.format,
+         empty=f"No {args.status} comments{scope(repo, args)}.")
+
+
+def cmd_pull(repo, db, args):
+    rows = select(db, repo, args, ("open",))
+    ids = [row["id"] for row in rows]
+    db.executemany("UPDATE comments SET status = 'pulled', updated_at = ? WHERE id = ?",
+                   [(now(), i) for i in ids])
+    emit(repo, [get(db, i) for i in ids], args.format,
+         empty=f"No open comments{scope(repo, args)}.")
+
+
+def cmd_show(repo, db, args):
+    print(markdown(record(repo, get(db, args.id))), end="")
+
+
+def cmd_edit(repo, db, args):
+    get(db, args.id)
+    if not args.comment.strip():
+        die("--comment is empty")
+    db.execute("UPDATE comments SET comment = ?, updated_at = ? WHERE id = ?",
+               (args.comment, now(), args.id))
+
+
+def cmd_resolve(repo, db, args):
+    for ident in args.ids:
+        get(db, ident)
+        db.execute("UPDATE comments SET status = 'done', note = ?, updated_at = ? WHERE id = ?",
+                   (args.note, now(), ident))
+        print(f"resolved {ident}")
+
+
+def cmd_rm(repo, db, args):
+    for ident in args.ids:
+        get(db, ident)
+        db.execute("DELETE FROM comments WHERE id = ?", (ident,))
+
+
+def cmd_clear(repo, db, args):
+    rows = select(db, repo, args, ("open",))
+    db.executemany("DELETE FROM comments WHERE id = ?", [(row["id"],) for row in rows])
+    print(f"deleted {len(rows)} open comment(s)")
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="rvw", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    add = sub.add_parser("add", help="store a comment on a line range")
+    add.add_argument("--file", required=True)
+    add.add_argument("--lines", required=True)
+    add.add_argument("--comment", required=True)
+    add.add_argument("--code-file", help="where to read the code snapshot from; - for stdin")
+    add.add_argument("--filetype")
+    add.add_argument("--format", choices=["ids", "text", "json"], default="ids")
+
+    ls = sub.add_parser("list", help="show comments without changing them")
+    ls.add_argument("--file")
+    ls.add_argument("--status", choices=list(STATUSES), default="active")
+    ls.add_argument("--format", choices=["text", "json", "markdown"], default="text")
+    ls.add_argument("--all", action="store_true")
+
+    pull = sub.add_parser("pull", help="print open comments for an agent and mark them pulled")
+    pull.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    pull.add_argument("--all", action="store_true")
+
+    show = sub.add_parser("show", help="print one comment")
+    show.add_argument("id", type=int)
+
+    edit = sub.add_parser("edit", help="rewrite a comment's text")
+    edit.add_argument("id", type=int)
+    edit.add_argument("--comment", required=True)
+
+    resolve = sub.add_parser("resolve", help="mark comments done, with a note of what was done")
+    resolve.add_argument("ids", type=int, nargs="+")
+    resolve.add_argument("--note", default="")
+
+    rm = sub.add_parser("rm", help="delete comments")
+    rm.add_argument("ids", type=int, nargs="+")
+
+    clear = sub.add_parser("clear", help="delete the open comments")
+    clear.add_argument("--all", action="store_true")
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    repo = Repo()
+    db = repo.connect()
+    with db:
+        db.execute("BEGIN IMMEDIATE")  # serialise concurrent pulls
+        globals()[f"cmd_{args.command}"](repo, db, args)
+
+
+if __name__ == "__main__":
+    main()

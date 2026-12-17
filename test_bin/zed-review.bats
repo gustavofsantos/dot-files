@@ -109,7 +109,7 @@ EOF
 
 @test "edit rewrites the comment nearest the cursor, pre-filled with its text" {
   cat >"$LIST_JSON" <<EOF
-{"reviews": [
+{"comments": [
   {"id": "r1", "path": "$ZED_FILE", "start_line": 1, "end_line": 1, "comment": "far"},
   {"id": "r2", "path": "$ZED_FILE", "start_line": 4, "end_line": 5, "comment": "near"}
 ]}
@@ -129,7 +129,7 @@ EOF
 
 @test "edit prefers a range holding the cursor, then queue order on a tie" {
   cat >"$LIST_JSON" <<EOF
-{"reviews": [
+{"comments": [
   {"id": "r0", "path": "$ZED_FILE", "start_line": 5, "end_line": 5, "comment": "next line"},
   {"id": "r1", "path": "$ZED_FILE", "start_line": 1, "end_line": 5, "comment": "wide"},
   {"id": "r2", "path": "$ZED_FILE", "start_line": 4, "end_line": 4, "comment": "on line"}
@@ -141,63 +141,39 @@ EOF
 }
 
 @test "edit fails when the file has no queued comment" {
-  echo '{"reviews": []}' >"$LIST_JSON"
+  echo '{"comments": []}' >"$LIST_JSON"
   export ZED_ROW=1
   run "$SCRIPT" edit
   [ "$status" -eq 1 ]
   [[ "$output" == *"no queued comment near line 1 of main.lua"* ]]
 }
 
-@test "withdraw rejects the nearest comment with the given reason" {
+@test "delete removes the comment nearest the cursor" {
   cat >"$LIST_JSON" <<EOF
-{"reviews": [{"id": "r3", "path": "$ZED_FILE", "start_line": 2, "end_line": 2, "comment": "nit"}]}
+{"comments": [{"id": 3, "path": "$ZED_FILE", "start_line": 2, "end_line": 2, "comment": "nit"}]}
 EOF
   export ZED_ROW=2
-  run "$SCRIPT" withdraw <<<"done already"
+  run "$SCRIPT" delete
   [ "$status" -eq 0 ]
-  [ "$(<"$CAPTURE")" = "$(expected reject r3 --note "done already")" ]
-}
-
-@test "withdraw falls back to a default reason" {
-  cat >"$LIST_JSON" <<EOF
-{"reviews": [{"id": "r3", "path": "$ZED_FILE", "start_line": 2, "end_line": 2, "comment": "nit"}]}
-EOF
-  export ZED_ROW=2
-  run "$SCRIPT" withdraw </dev/null
-  [ "$status" -eq 0 ]
-  [ "$(<"$CAPTURE")" = "$(expected reject r3 --note withdrawn)" ]
+  [ "$(<"$CAPTURE")" = "$(expected rm 3)" ]
 }
 
 @test "list prints the queue as clickable path:line entries" {
   cat >"$LIST_JSON" <<EOF
-{"reviews": [
-  {"id": "r1", "path": "/w/a.lua", "start_line": 3, "end_line": 3, "comment": "one\ntwo", "author": "gustavo", "lane": null},
-  {"id": "r2", "path": "/w/b.lua", "start_line": 1, "end_line": 4, "comment": "x", "author": null, "lane": "feat"}
+{"comments": [
+  {"id": "r1", "path": "/w/a.lua", "start_line": 3, "end_line": 3, "comment": "one\ntwo", "author": "gustavo"},
+  {"id": "r2", "path": "/w/b.lua", "start_line": 1, "end_line": 4, "comment": "x", "author": null}
 ]}
 EOF
   run "$SCRIPT" list
   [ "$status" -eq 0 ]
   [ "$output" = "$(printf '%s\n' \
     "/w/a.lua:3: r1. [3] @gustavo one" \
-    "/w/b.lua:1: r2. [1-4] #feat x")" ]
+    "/w/b.lua:1: r2. [1-4] x")" ]
 }
 
 @test "list says so when the queue is empty" {
-  echo '{"reviews": []}' >"$LIST_JSON"
+  echo '{"comments": []}' >"$LIST_JSON"
   run "$SCRIPT" list
   [ "$output" = "Review: the queue is empty for this workspace" ]
-}
-
-@test "submit sends the decision and the typed summary" {
-  export TYPED="Looks good."
-  run "$SCRIPT" submit approve
-  [ "$status" -eq 0 ]
-  [ "$(<"$CAPTURE")" = "$(expected submit --decision approve --summary "Looks good." --format ids)" ]
-  [ "${lines[-1]}" = "Review submitted r7" ]
-}
-
-@test "submit rejects an unknown decision" {
-  run "$SCRIPT" submit maybe
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"decision must be"* ]]
 }
