@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""Watch your open GitHub pull requests across one or more repositories and send
+native macOS notifications on changes.
+
+Captures general comments, inline review comments, review thread resolution,
+reviews, reviewDecision/mergeable/draft transitions, HEAD changes, and CI check
+outcomes via `gh api graphql`.
+
+Usage:
+  pr-watcher watch [OWNER/REPO]       Add repo (or current git repo) to ~/.gitconfig
+  pr-watcher unwatch [OWNER/REPO]     Remove repo (or current git repo) from ~/.gitconfig
+  pr-watcher list                     List watched repositories
+  pr-watcher config [KEY [VALUE]]     Read or write pr-watcher.* settings in ~/.gitconfig
+  pr-watcher [run] [options]          Watch all saved repos (or --repo / current repo)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+GRAPHQL_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 50) {
+    nodes {
+      ... on PullRequest {
+        number
+        title
+        url
+        isDraft
+        mergeable
+        reviewDecision
+        headRefOid
+        comments(last: 50) {
+          nodes {
+            id
+            author { login }
+            updatedAt
+          }
+        }
+        reviews(last: 50) {
+          nodes {
+            id
+            author { login }
+            state
+            submittedAt
+          }
+        }
+        reviewThreads(last: 100) {
+          nodes {
+            id
+            isResolved
+            path
+            line
+            comments(last: 50) {
+              nodes {
+                id
+                author { login }
+                updatedAt
+              }
+            }
+          }
+        }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion }
+                    ... on StatusContext { context state }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+FAIL_CONCLUSIONS = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+PASS_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+SUBCOMMANDS = {"watch", "unwatch", "list", "config", "run"}
+GITCONFIG_PATH = str(pathlib.Path.home() / ".gitconfig")
+GITCONFIG_SECTION = "pr-watcher"
+DEFAULT_INTERVAL = 120
+DEFAULT_SOUND = False
+DEFAULT_NOTIFY = True
+CONFIG_KEYS = {
+    "interval": "int",
+    "sound": "bool",
+    "notify": "bool",
+}
+
+
+def log(msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+def run_gh(args: list[str]) -> str:
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or f"gh exited with {res.returncode}")
+    return res.stdout
+
+
+def detect_repo() -> str:
+    out = run_gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).strip()
+    if not out:
+        raise RuntimeError("Could not detect repository. Pass OWNER/REPO or run `pr-watcher watch OWNER/REPO`.")
+    return out
+
+
+def normalize_repo(repo: str) -> str:
+    repo = repo.strip().rstrip("/")
+    if repo.startswith("https://github.com/"):
+        repo = repo.removeprefix("https://github.com/")
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise ValueError(f"Invalid repository '{repo}'. Expected OWNER/REPO.")
+    return repo
+
+
+def run_git_config(args: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
+    res = subprocess.run(
+        ["git", "config", "--file", GITCONFIG_PATH, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or f"git config exited with {res.returncode}")
+    return res
+
+
+def get_config_int(key: str, default: int) -> int:
+    res = run_git_config(["--type=int", "--get", f"{GITCONFIG_SECTION}.{key}"])
+    if res.returncode != 0:
+        return default
+    try:
+        return int(res.stdout.strip())
+    except ValueError:
+        return default
+
+
+def get_config_bool(key: str, default: bool) -> bool:
+    res = run_git_config(["--type=bool", "--get", f"{GITCONFIG_SECTION}.{key}"])
+    if res.returncode != 0:
+        return default
+    val = res.stdout.strip().lower()
+    if val == "true":
+        return True
+    if val == "false":
+        return False
+    return default
+
+
+def set_config_value(key: str, value: str) -> None:
+    if key not in CONFIG_KEYS:
+        allowed = ", ".join(sorted(CONFIG_KEYS))
+        raise ValueError(f"Unknown config key '{key}'. Allowed keys: {allowed}")
+    val_type = CONFIG_KEYS[key]
+    if val_type == "int":
+        parsed = int(value)
+        if parsed <= 0:
+            raise ValueError(f"{key} must be a positive integer.")
+        normalized = str(parsed)
+    else:
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            normalized = "true"
+        elif low in ("false", "0", "no", "off"):
+            normalized = "false"
+        else:
+            raise ValueError(f"{key} must be a boolean (true/false).")
+    run_git_config([f"{GITCONFIG_SECTION}.{key}", normalized], check=True)
+
+
+def load_watched_repos() -> list[str]:
+    res = run_git_config(["--get-all", f"{GITCONFIG_SECTION}.repo"])
+    if res.returncode != 0:
+        return []
+    return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+
+def save_watched_repos(repos: list[str]) -> None:
+    run_git_config(["--unset-all", f"{GITCONFIG_SECTION}.repo"])
+    for repo in sorted(set(repos)):
+        run_git_config(["--add", f"{GITCONFIG_SECTION}.repo", repo], check=True)
+
+
+def fetch_snapshot(repo: str) -> dict[str, dict]:
+    search_q = f"repo:{repo} is:pr is:open author:@me"
+    raw = run_gh(["api", "graphql", "-f", f"query={GRAPHQL_QUERY}", "-f", f"q={search_q}"])
+    payload = json.loads(raw)
+    nodes = payload.get("data", {}).get("search", {}).get("nodes", [])
+
+    snapshot: dict[str, dict] = {}
+    for pr in nodes:
+        if not pr or "number" not in pr:
+            continue
+        num = str(pr["number"])
+
+        comments = {
+            c["id"]: {
+                "author": (c.get("author") or {}).get("login", "unknown"),
+                "updatedAt": c.get("updatedAt", ""),
+            }
+            for c in (pr.get("comments") or {}).get("nodes", [])
+            if c
+        }
+
+        reviews = {
+            r["id"]: {
+                "author": (r.get("author") or {}).get("login", "unknown"),
+                "state": r.get("state", ""),
+                "submittedAt": r.get("submittedAt", ""),
+            }
+            for r in (pr.get("reviews") or {}).get("nodes", [])
+            if r
+        }
+
+        threads = {}
+        for t in (pr.get("reviewThreads") or {}).get("nodes", []):
+            if not t:
+                continue
+            threads[t["id"]] = {
+                "isResolved": bool(t.get("isResolved")),
+                "path": t.get("path") or "",
+                "line": t.get("line"),
+                "comments": {
+                    c["id"]: {
+                        "author": (c.get("author") or {}).get("login", "unknown"),
+                        "updatedAt": c.get("updatedAt", ""),
+                    }
+                    for c in (t.get("comments") or {}).get("nodes", [])
+                    if c
+                },
+            }
+
+        checks = {}
+        commit_nodes = (pr.get("commits") or {}).get("nodes", [])
+        if commit_nodes:
+            rollup = (commit_nodes[0].get("commit") or {}).get("statusCheckRollup") or {}
+            for ctx in (rollup.get("contexts") or {}).get("nodes", []):
+                if not ctx:
+                    continue
+                if ctx.get("__typename") == "CheckRun":
+                    name = ctx.get("name") or "unknown"
+                    status = ctx.get("status") or ""
+                    conclusion = ctx.get("conclusion") or ""
+                    checks[name] = conclusion if status == "COMPLETED" and conclusion else status
+                else:
+                    name = ctx.get("context") or "unknown"
+                    checks[name] = ctx.get("state") or ""
+
+        snapshot[num] = {
+            "number": pr["number"],
+            "title": pr.get("title", ""),
+            "url": pr.get("url", ""),
+            "isDraft": bool(pr.get("isDraft")),
+            "mergeable": pr.get("mergeable") or "",
+            "reviewDecision": pr.get("reviewDecision") or "",
+            "headRefOid": pr.get("headRefOid") or "",
+            "comments": comments,
+            "reviews": reviews,
+            "threads": threads,
+            "checks": checks,
+        }
+
+    return snapshot
+
+
+def diff_pr(old: dict, new: dict) -> list[str]:
+    changes: list[str] = []
+
+    if old["isDraft"] != new["isDraft"]:
+        changes.append("marked ready for review" if not new["isDraft"] else "converted to draft")
+
+    if old["reviewDecision"] != new["reviewDecision"] and new["reviewDecision"]:
+        changes.append(f"review decision: {old['reviewDecision'] or 'NONE'} -> {new['reviewDecision']}")
+
+    if old["mergeable"] != new["mergeable"] and new["mergeable"] not in ("", "UNKNOWN"):
+        changes.append(f"mergeable: {new['mergeable']}")
+
+    if old["headRefOid"] != new["headRefOid"]:
+        changes.append(f"HEAD updated ({new['headRefOid'][:7]})")
+
+    new_comments = [c for cid, c in new["comments"].items() if cid not in old["comments"]]
+    if new_comments:
+        authors = ", ".join(sorted({c["author"] for c in new_comments}))
+        changes.append(f"{len(new_comments)} new comment(s) ({authors})")
+
+    new_reviews = [r for rid, r in new["reviews"].items() if rid not in old["reviews"]]
+    for r in new_reviews:
+        changes.append(f"review {r['state']} by {r['author']}")
+
+    new_inline = []
+    resolved_count = 0
+    reopened_count = 0
+    for tid, t in new["threads"].items():
+        old_t = old["threads"].get(tid)
+        loc = f"{t['path']}:{t['line']}" if t["line"] else t["path"]
+        if old_t is None:
+            for c in t["comments"].values():
+                new_inline.append((c["author"], loc))
+        else:
+            if not old_t["isResolved"] and t["isResolved"]:
+                resolved_count += 1
+            elif old_t["isResolved"] and not t["isResolved"]:
+                reopened_count += 1
+            for cid, c in t["comments"].items():
+                if cid not in old_t["comments"]:
+                    new_inline.append((c["author"], loc))
+
+    if new_inline:
+        authors = ", ".join(sorted({a for a, _ in new_inline}))
+        sample = new_inline[0][1]
+        suffix = f" ({sample})" if len(new_inline) == 1 and sample else ""
+        changes.append(f"{len(new_inline)} inline comment(s) by {authors}{suffix}")
+    if resolved_count:
+        changes.append(f"{resolved_count} thread(s) resolved")
+    if reopened_count:
+        changes.append(f"{reopened_count} thread(s) reopened")
+
+    newly_failed = []
+    for name, state in new["checks"].items():
+        old_state = old["checks"].get(name)
+        if old_state != state and state in FAIL_CONCLUSIONS:
+            newly_failed.append(f"{name}={state}")
+
+    if newly_failed:
+        changes.append("CI failed: " + ", ".join(sorted(newly_failed)))
+    else:
+        old_checks = old["checks"]
+        new_checks = new["checks"]
+        was_all_pass = bool(old_checks) and all(v in PASS_CONCLUSIONS for v in old_checks.values())
+        now_all_pass = bool(new_checks) and all(v in PASS_CONCLUSIONS for v in new_checks.values())
+        if now_all_pass and not was_all_pass:
+            changes.append("all CI checks passed")
+
+    return changes
+
+
+def diff_snapshots(old: dict[str, dict], new: dict[str, dict]) -> list[tuple[str, str, list[str]]]:
+    events: list[tuple[str, str, list[str]]] = []
+
+    for num, pr in sorted(new.items(), key=lambda kv: int(kv[0])):
+        if num not in old:
+            events.append((num, pr["title"], ["PR opened"]))
+        else:
+            changes = diff_pr(old[num], pr)
+            if changes:
+                events.append((num, pr["title"], changes))
+
+    for num, pr in sorted(old.items(), key=lambda kv: int(kv[0])):
+        if num not in new:
+            events.append((num, pr["title"], ["PR closed or merged"]))
+
+    return events
+
+
+def notify_macos(title: str, subtitle: str, message: str, sound: bool) -> None:
+    def esc(s: str) -> str:
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+
+    script = f'display notification "{esc(message)}" with title "{esc(title)}" subtitle "{esc(subtitle)}"'
+    if sound:
+        script += ' sound name "Glass"'
+    subprocess.run(["osascript", "-e", script], capture_output=True, check=False)
+
+
+def state_path_for(repo: str) -> pathlib.Path:
+    cache_dir = pathlib.Path.home() / ".cache" / "pr-watcher"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    safe = repo.replace("/", "__")
+    return cache_dir / f"{safe}.json"
+
+
+def load_state(path: pathlib.Path) -> dict[str, dict] | None:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_state(path: pathlib.Path, snapshot: dict[str, dict]) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def cmd_watch(repo_arg: str | None) -> int:
+    try:
+        repo = normalize_repo(repo_arg) if repo_arg else detect_repo()
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    repos = load_watched_repos()
+    if repo in repos:
+        print(f"Already watching {repo}")
+        return 0
+
+    repos.append(repo)
+    save_watched_repos(repos)
+    print(f"Added {repo} to watched repositories ({len(repos)} total)")
+    return 0
+
+
+def cmd_unwatch(repo_arg: str | None) -> int:
+    try:
+        repo = normalize_repo(repo_arg) if repo_arg else detect_repo()
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    repos = load_watched_repos()
+    if repo not in repos:
+        print(f"{repo} is not in watched repositories")
+        return 0
+
+    repos = [r for r in repos if r != repo]
+    save_watched_repos(repos)
+    print(f"Removed {repo} from watched repositories ({len(repos)} remaining)")
+    return 0
+
+
+def cmd_list() -> int:
+    repos = load_watched_repos()
+    if not repos:
+        print("No watched repositories. Add one with: pr-watcher watch [OWNER/REPO]")
+        return 0
+    for r in repos:
+        print(r)
+    return 0
+
+
+def cmd_config(key: str | None, value: str | None) -> int:
+    if key is None:
+        print(f"interval = {get_config_int('interval', DEFAULT_INTERVAL)}")
+        print(f"sound = {'true' if get_config_bool('sound', DEFAULT_SOUND) else 'false'}")
+        print(f"notify = {'true' if get_config_bool('notify', DEFAULT_NOTIFY) else 'false'}")
+        for r in load_watched_repos():
+            print(f"repo = {r}")
+        return 0
+
+    if value is None:
+        if key == "repo":
+            for r in load_watched_repos():
+                print(r)
+            return 0
+        if key not in CONFIG_KEYS:
+            allowed = ", ".join(sorted([*CONFIG_KEYS, "repo"]))
+            print(f"error: Unknown config key '{key}'. Allowed keys: {allowed}", file=sys.stderr)
+            return 1
+        if CONFIG_KEYS[key] == "int":
+            print(get_config_int(key, DEFAULT_INTERVAL))
+        elif key == "sound":
+            print("true" if get_config_bool("sound", DEFAULT_SOUND) else "false")
+        else:
+            print("true" if get_config_bool("notify", DEFAULT_NOTIFY) else "false")
+        return 0
+
+    try:
+        set_config_value(key, value)
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Saved {GITCONFIG_SECTION}.{key} = {value} in {GITCONFIG_PATH}")
+    return 0
+
+
+def resolve_target_repos(explicit_repos: list[str] | None) -> list[str]:
+    if explicit_repos:
+        return [normalize_repo(r) for r in explicit_repos]
+    watched = load_watched_repos()
+    if watched:
+        return watched
+    return [detect_repo()]
+
+
+def poll_repo(repo: str, sound: bool, no_notify: bool) -> None:
+    state_file = state_path_for(repo)
+    current = fetch_snapshot(repo)
+    previous = load_state(state_file)
+    if previous is None:
+        save_state(state_file, current)
+        nums = ", ".join(f"#{n}" for n in sorted(current, key=int)) or "none"
+        log(f"[{repo}] Baseline saved ({len(current)} open PR(s): {nums})")
+        return
+
+    events = diff_snapshots(previous, current)
+    save_state(state_file, current)
+    if not events:
+        log(f"[{repo}] No changes ({len(current)} open PR(s))")
+        return
+
+    short_repo = repo.split("/")[-1]
+    for num, title, changes in events:
+        summary = "; ".join(changes)
+        log(f"[{repo}] PR #{num} ({title}): {summary}")
+        if not no_notify:
+            notify_macos(
+                title=f"PR #{num} updated ({short_repo})",
+                subtitle=title[:80],
+                message=summary[:200],
+                sound=sound,
+            )
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    try:
+        repos = resolve_target_repos(args.repo)
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    interval = args.interval if args.interval is not None else get_config_int("interval", DEFAULT_INTERVAL)
+    sound = args.sound if args.sound is not None else get_config_bool("sound", DEFAULT_SOUND)
+    notify = args.notify if args.notify is not None else get_config_bool("notify", DEFAULT_NOTIFY)
+    no_notify = not notify
+
+    if args.reset:
+        for repo in repos:
+            sf = state_path_for(repo)
+            if sf.exists():
+                sf.unlink()
+        log(f"Reset state for {', '.join(repos)}")
+
+    running = True
+
+    def handle_stop(_signum: int, _frame: object) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, handle_stop)
+    signal.signal(signal.SIGTERM, handle_stop)
+
+    mode = "once" if args.once else f"every {interval}s"
+    log(f"Watching open PRs by @me ({mode}): {', '.join(repos)}")
+
+    while running:
+        for repo in repos:
+            if not running:
+                break
+            try:
+                poll_repo(repo, sound=sound, no_notify=no_notify)
+            except Exception as exc:  # noqa: BLE001
+                log(f"[{repo}] Poll failed: {exc}")
+
+        if args.once:
+            break
+
+        for _ in range(interval):
+            if not running:
+                break
+            time.sleep(1)
+
+    if not args.once:
+        log("Stopped.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pr-watcher",
+        description="Watch your open GitHub PRs across repositories and notify on changes.",
+    )
+    sub = p.add_subparsers(dest="command")
+
+    p_watch = sub.add_parser("watch", help="Add a repository to ~/.gitconfig (pr-watcher.repo).")
+    p_watch.add_argument("repo", nargs="?", help="OWNER/REPO (defaults to current git repo).")
+
+    p_unwatch = sub.add_parser("unwatch", help="Remove a repository from ~/.gitconfig (pr-watcher.repo).")
+    p_unwatch.add_argument("repo", nargs="?", help="OWNER/REPO (defaults to current git repo).")
+
+    sub.add_parser("list", help="List watched repositories from ~/.gitconfig.")
+
+    p_config = sub.add_parser("config", help="Read or write pr-watcher.* settings in ~/.gitconfig.")
+    p_config.add_argument("key", nargs="?", help="Config key: interval, sound, notify, repo.")
+    p_config.add_argument("value", nargs="?", help="New value to save in ~/.gitconfig.")
+
+    p_run = sub.add_parser("run", help="Run the watcher loop (default when no subcommand is given).")
+    p_run.add_argument("--repo", action="append", help="Override watched list (repeatable: --repo A/B --repo C/D).")
+    p_run.add_argument(
+        "--interval",
+        type=int,
+        default=None,
+        help=f"Polling interval in seconds (default: pr-watcher.interval or {DEFAULT_INTERVAL}).",
+    )
+    p_run.add_argument("--once", action="store_true", help="Run a single check and exit.")
+    p_run.add_argument("--reset", action="store_true", help="Reset saved baseline before checking.")
+    p_run.add_argument(
+        "--sound",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Play sound on macOS notifications (default: pr-watcher.sound or false).",
+    )
+    p_run.add_argument(
+        "--notify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Send macOS notifications (default: pr-watcher.notify or true; use --no-notify to disable).",
+    )
+
+    return p
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if not argv or (argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help")):
+        argv = ["run", *argv]
+
+    args = build_parser().parse_args(argv)
+
+    if args.command == "watch":
+        return cmd_watch(args.repo)
+    if args.command == "unwatch":
+        return cmd_unwatch(args.repo)
+    if args.command == "list":
+        return cmd_list()
+    if args.command == "config":
+        return cmd_config(args.key, args.value)
+    return cmd_run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
