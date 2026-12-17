@@ -76,10 +76,56 @@ vim.pack.add({
   gh("folke/lazydev.nvim"),
 }, { load = function() end })
 
--- Plugin configs. Loaded by path: names like mini.ai.lua do not map to require().
 local dir = vim.fn.stdpath("config") .. "/lua/plugins"
+-- Plugin configs. Loaded by path: names like mini.ai.lua do not map to require().
+-- Only what has to exist before the first draw loads now. The rest runs right
+-- after startup, one file per tick, so the UI is up first (a startuptime log
+-- showed these configs, e.g. mason, telescope+sqlite, blink, taking ~100 ms).
+local eager = {
+  ["oil.config.lua"] = true, -- must hijack directory buffers opened at startup
+  ["lualine.config.lua"] = true, -- avoids a statusline flash
+  ["snacks.config.lua"] = true, -- also puts shims/ on PATH
+  ["transient.config.lua"] = true,
+  ["colorschemes.config.lua"] = true,
+}
+
+local function load_config(file)
+  local ok, err = pcall(dofile, dir .. "/" .. file)
+  if not ok then
+    vim.notify("plugins/" .. file .. ": " .. tostring(err), vim.log.levels.ERROR)
+  end
+end
+
+local deferred = {}
 for _, file in ipairs(vim.fn.readdir(dir)) do
   if file:match("%.lua$") then
-    dofile(dir .. "/" .. file)
+    if eager[file] then
+      dofile(dir .. "/" .. file)
+    else
+      table.insert(deferred, file)
+    end
   end
+end
+
+local function run_deferred()
+  local i = 0
+  local function step()
+    i = i + 1
+    if deferred[i] then
+      load_config(deferred[i])
+      vim.defer_fn(step, 0)
+    end
+  end
+  step()
+end
+
+if vim.v.vim_did_enter == 1 then
+  run_deferred()
+else
+  vim.api.nvim_create_autocmd("VimEnter", {
+    once = true,
+    callback = function()
+      vim.defer_fn(run_deferred, 0)
+    end,
+  })
 end
