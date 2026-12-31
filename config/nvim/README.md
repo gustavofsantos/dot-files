@@ -10,9 +10,9 @@ Managed by `vim.pack`, pinned in `nvim-pack-lock.json`. Neovim 0.13 ships the co
 | Task | Do |
 | --- | --- |
 | Add | add the repo to `vim.pack.add` in `lua/config/pack.lua`, then `:restart` |
-| List installed, without downloading | `:packupdate ++offline` (`:quit` to close) |
-| Update all, or one | `:packupdate` / `:packupdate name`; `:write` applies, `:quit` discards |
-| Match the lockfile after a `git pull` | `:restart`, then `:packupdate ++lockfile` |
-| Remove | delete it from `pack.lua`, `:restart`, `:packdel name` |
-| Remove everything no longer in `pack.lua` | `:packdel ++all` |
-| Diagnose | `:checkhealth vim.pack` |
+| List installed, without downloading | `<Space>pl` or `:packupdate ++offline` (`:quit` to close) |
+| Update all, or one | `<Space>pu` or `:packupdate [name]`; `:write` applies, `:quit` discards |
+| Match the lockfile after a `git pull` | `:restart`, then `<Space>ps` or `:packupdate ++lockfile` |
+| Remove | delete it from `pack.lua`, `:restart`, `<Space>pd` or `:packdel name` |
+| Remove everything no longer in `pack.lua` | `<Space>pc` or `:packdel ++all` |
+| Diagnose | `<Space>ph` or `:checkhealth vim.pack` |

@@ -32,6 +32,14 @@ vim.keymap.set("n", '[e', function() vim.diagnostic.jump { count = -1, severity 
 vim.keymap.set("n", ']e', function() vim.diagnostic.jump { count = 1, severity = vim.diagnostic.severity.ERROR } end,
   { desc = 'Next error' })
 
+-- Plugins (vim.pack). <leader>pd leaves the command line open for the name.
+vim.keymap.set("n", "<leader>pu", "<cmd>packupdate<cr>", { desc = "Update plugins" })
+vim.keymap.set("n", "<leader>pl", "<cmd>packupdate ++offline<cr>", { desc = "List plugins" })
+vim.keymap.set("n", "<leader>ps", "<cmd>packupdate ++lockfile<cr>", { desc = "Sync with lockfile" })
+vim.keymap.set("n", "<leader>pd", ":packdel ", { desc = "Delete a plugin" })
+vim.keymap.set("n", "<leader>pc", "<cmd>packdel ++all<cr>", { desc = "Clean unused plugins" })
+vim.keymap.set("n", "<leader>ph", "<cmd>checkhealth vim.pack<cr>", { desc = "Check health" })
+
 vim.keymap.set("v", "<CR>", ":ReviewAdd<CR>",
   { desc = "Queue a review comment for selection", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>rx", "<cmd>ReviewClear<CR>",
