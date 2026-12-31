@@ -43,7 +43,6 @@ vim.opt.foldlevelstart = 5
 vim.opt.wildmenu = true
 -- vim.opt.wildmode = "longest,list"
 vim.opt.wildoptions:append { 'fuzzy' }
-vim.opt.completeopt = "menu,menuone,fuzzy,noinsert,preview"
 vim.opt.pumheight = 12
 vim.opt.pumwidth = 50
 -- vim.opt.updatetime = 100

@@ -32,10 +32,6 @@ vim.keymap.set("n", '[e', function() vim.diagnostic.jump { count = -1, severity 
 vim.keymap.set("n", ']e', function() vim.diagnostic.jump { count = 1, severity = vim.diagnostic.severity.ERROR } end,
   { desc = 'Next error' })
 
--- vim.keymap.set("n", "<leader>tf", "<cmd>RunTests<CR>", { desc = "Test current file", noremap = true, silent = true })
-
-vim.keymap.set("n", "<leader>u", "<cmd>UndotreeToggle<cr>", { desc = "Toggle undo tree", noremap = true, silent = true })
-
 vim.keymap.set("v", "<CR>", ":ReviewAdd<CR>",
   { desc = "Queue a review comment for selection", noremap = true, silent = true })
 vim.keymap.set("n", "<leader>rx", "<cmd>ReviewClear<CR>",

@@ -24,69 +24,33 @@ vim.api.nvim_create_autocmd("PackChanged", {
 vim.pack.add({
   gh("nvim-lua/plenary.nvim"),
   gh("nvim-tree/nvim-web-devicons"),
-  gh("christoomey/vim-tmux-runner"),
   gh("tpope/vim-sleuth"),
-  gh("tpope/vim-surround"),
-  gh("tpope/vim-repeat"),
-  gh("tpope/vim-dotenv"),
   gh("tpope/vim-fugitive"),
   gh("tpope/vim-rhubarb"),
-  gh("mbbill/undotree"),
 
-  gh("nvim-mini/mini.icons"),
-  gh("onsails/lspkind.nvim"),
-  { src = gh("saghen/blink.cmp"), version = vim.version.range("1.*") },
-  gh("windwp/nvim-autopairs"),
   gh("folke/snacks.nvim"),
-  gh("numToStr/Comment.nvim"),
-  gh("stevearc/conform.nvim"),
-  gh("hat0uma/csvview.nvim"),
   gh("sindrets/diffview.nvim"),
   gh("folke/flash.nvim"),
   gh("lewis6991/gitsigns.nvim"),
-  gh("mfussenegger/nvim-lint"),
   gh("williamboman/mason.nvim"),
   gh("williamboman/mason-lspconfig.nvim"),
   gh("neovim/nvim-lspconfig"),
-  gh("nvim-lualine/lualine.nvim"),
-  { src = gh("echasnovski/mini.ai"), version = vim.version.range("*") },
-  gh("echasnovski/mini.hipatterns"),
   gh("numToStr/Navigator.nvim"),
   gh("stevearc/oil.nvim"),
-  gh("stevearc/overseer.nvim"),
-  gh("stevearc/quicker.nvim"),
-  gh("AndrewRadev/switch.vim"),
   { src = gh("nvim-telescope/telescope.nvim"), version = "v0.2.0" },
-  gh("nvim-telescope/telescope-symbols.nvim"),
   gh("nvim-telescope/telescope-fzf-native.nvim"),
-  gh("kkharji/sqlite.lua"),
-  gh("prochri/telescope-all-recent.nvim"),
-  { src = gh("akinsho/toggleterm.nvim"), version = vim.version.range("*") },
   { src = gh("nvim-treesitter/nvim-treesitter"), version = "main" },
-  gh("vim-test/vim-test"),
   gh("folke/which-key.nvim"),
 }, { load = true })
-
--- Installed now, loaded on demand from after/ftplugin/ (see utils.packadd).
-vim.pack.add({
-  gh("Olical/conjure"),
-  gh("guns/vim-sexp"),
-  gh("tpope/vim-sexp-mappings-for-regular-people"),
-  gh("julienvincent/nvim-paredit"),
-  gh("folke/lazydev.nvim"),
-}, { load = function() end })
 
 local dir = vim.fn.stdpath("config") .. "/lua/plugins"
 -- Plugin configs. Loaded by path: names like mini.ai.lua do not map to require().
 -- Only what has to exist before the first draw loads now. The rest runs right
 -- after startup, one file per tick, so the UI is up first (a startuptime log
--- showed these configs, e.g. mason, telescope+sqlite, blink, taking ~100 ms).
+-- showed these configs, e.g. mason, telescope, taking ~100 ms).
 local eager = {
   ["oil.config.lua"] = true, -- must hijack directory buffers opened at startup
-  ["lualine.config.lua"] = true, -- avoids a statusline flash
   ["snacks.config.lua"] = true, -- also puts shims/ on PATH
-  ["transient.config.lua"] = true,
-  ["colorschemes.config.lua"] = true,
 }
 
 local function load_config(file)

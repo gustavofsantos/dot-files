@@ -1,10 +1,3 @@
 # Neovim Config
 
-## Environment Variables
-
-```
-SCRATCHES_PATH=
-JOURNALS_PATH=
-WORKLOG_PATH=
-```
-
+A small setup for reading code, navigating and occasional edits.

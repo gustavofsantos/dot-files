@@ -18,4 +18,4 @@ paths:
 
 Plain shorthands are abbreviations; aliases that shadow a command (`ls`, `vim`, `emacs`, `em`) stay
 aliases. zsh-autosuggestions, syntax highlighting, the completion menu and AUTOCD are fish built-ins.
-`fish_variables` is gitignored. vim-test's `custom_testf` calls `zsh -c` so it works from either shell.
+`fish_variables` is gitignored.
