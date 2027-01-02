@@ -177,3 +177,10 @@ EOF
   run "$SCRIPT" list
   [ "$output" = "Review: the queue is empty for this workspace" ]
 }
+
+@test "clear deletes every open comment on the branch" {
+  run "$SCRIPT" clear
+  [ "$status" -eq 0 ]
+  [ "$(<"$CAPTURE")" = "clear" ]
+  [ "$output" = "Review: r7" ]
+}

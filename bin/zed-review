@@ -16,7 +16,7 @@
 # scratch Markdown file with `zed --existing --wait` and blocks until the tab is
 # closed. Save and close to queue it; close it empty to cancel.
 #
-# Usage: zed-review add | edit | delete | list
+# Usage: zed-review add | edit | delete | list | clear
 #
 # Environment:
 #   RVW_CMD            queue command (default: rvw)
@@ -177,14 +177,21 @@ cmd_list() {
     | "\(.path):\(.start_line): \(.id). [\(if .start_line == .end_line then .start_line else "\(.start_line)-\(.end_line)" end)] \(if $who == "" then "" else "\($who) " end)\(.comment | split("\n") | first)"' <<<"$out"
 }
 
+cmd_clear() {
+  local out
+  out=$(queue clear)
+  echo "Review: ${out:-cleared}"
+}
+
 case ${1:-} in
   add) cmd_add ;;
   edit) cmd_edit ;;
   delete) cmd_delete ;;
   list) cmd_list ;;
+  clear) cmd_clear ;;
   -h | --help | "")
     sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"
     [[ -n ${1:-} ]] || exit 1
     ;;
-  *) die "unknown command: $1 (add, edit, delete, list)" ;;
+  *) die "unknown command: $1 (add, edit, delete, list, clear)" ;;
 esac
