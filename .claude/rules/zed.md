@@ -6,8 +6,9 @@ paths:
 
 ## Zed config
 
-`config/zed/` ports the Neovim + tmux setup to Zed: `settings.json` (options), `keymap.json`
-(nvim leader maps plus the tmux `ctrl-a` prefix), `tasks.json` (lazygit, tests, rvw), and
-`themes/cursorized.json` (the cursorized palette from `colors/cursorized.lua`). Terminals and
-agents live as center tabs so `ctrl-h/j/k/l` crosses code and agents as tmux did.
-`config/zed/README.md` maps each binding to its origin and lists what Zed cannot reproduce.
+`config/zed/` ports the Neovim setup (`config/nvim`) to Zed for reading code, reviewing diffs,
+and small edits, paired with an external terminal (tmux or Rex) for coding agents:
+`settings.json` (options, `disable_ai`, LSPs, extensions), `keymap.json` (nvim leader `space`
+maps, `ctrl-h/j/k/l` pane navigation, no tmux prefix), `tasks.json` (`rvw` review queue tasks),
+and `themes/cursorized.json` (the cursorized palette from `colors/cursorized.lua`).
+`config/zed/README.md` maps each binding to its Neovim origin and lists remaining gaps.

@@ -1,11 +1,13 @@
-// Zed settings: a port of the Neovim + tmux setup (config/nvim, config/tmux).
-// What maps where, and what Zed cannot do, is in config/zed/README.md.
+// Zed settings: matches config/nvim for reading code, reviewing diffs, and
+// small edits, paired with an external terminal (tmux or Rex) for agents.
+// See config/zed/README.md for the Neovim mapping and capabilities.
 {
-  // Agents run in terminals (the `claude` task, prefix C), as they did in tmux.
+  // Agents run in an external terminal (tmux or Rex), not inside Zed.
+  // Disables Agent Panel, Threads Sidebar, Edit Prediction, and Inline Assistant.
   "disable_ai": true,
 
-  // Look: cursorized (themes/cursorized.json), following the system light/dark
-  // like system_theme.lua does; the same fonts as Ghostty.
+  // Look: cursorized (themes/cursorized.json), following system light/dark
+  // like system_theme.lua does.
   "theme": {
     "mode": "system",
     "light": "Cursorized Light",
@@ -16,23 +18,18 @@
   "buffer_line_height": "comfortable",
   "ui_font_family": ".SystemUIFont",
   "ui_font_size": 15.0,
-  "terminal": {
-    "font_family": "MonoLisa Nerd Font",
-    "dock": "bottom",
-    "copy_on_select": true,
-    "blinking": "off",
-    "cursor_shape": "block",
-    "max_scroll_history_lines": 10000,
-    "toolbar": { "breadcrumbs": false },
-    "button": false,
-  },
 
-  // Vim (options.lua)
+  // Paired with external agents: keep buffers in sync with disk changes.
+  "autosave": "off",
+  "close_on_file_delete": true,
+  "close_panel_on_toggle": true,
+
+  // Vim (config/nvim/lua/config/options.lua & autocmds.lua)
   "vim_mode": true,
   "vim": {
     "use_system_clipboard": "always", // clipboard=unnamedplus
-    "use_smartcase_find": true, // ignorecase + smartcase
-    "highlight_on_yank_duration": 500, // vim.highlight.on_yank timeout
+    "use_smartcase_find": true, // ignorecase + smartcase for f/t
+    "highlight_on_yank_duration": 500, // TextYankPost timeout=500
     "toggle_relative_line_numbers": false,
   },
   "use_smartcase_search": true,
@@ -40,8 +37,13 @@
   "vertical_scroll_margin": 3, // scrolloff=3
   "current_line_highlight": "all", // cursorline
   "cursor_blink": false,
-  "show_whitespaces": "trailing", // listchars trail=·
+  "show_whitespaces": "trailing", // list + listchars trail=·
+  "whitespace_map": {
+    "space": "·",
+    "tab": "  ",
+  },
   "soft_wrap": "none",
+  "show_wrap_guides": false,
   "which_key": { "enabled": true, "delay_ms": 400 }, // which-key.nvim
   "command_aliases": {
     "Q": "q",
@@ -56,7 +58,29 @@
     "WA": "wa",
   },
 
-  // A bare editor, like the nvim UI: signcolumn, no tabline chrome, no blame.
+  // Completions (config/nvim/lua/config/completion.lua)
+  "show_completions_on_input": true,
+  "show_completion_documentation": true,
+  "auto_signature_help": false,
+  "show_signature_help_after_edits": false,
+  "completion_menu_scrollbar": "never",
+
+  // Diagnostics: no virtual text (gK toggles inline), gD opens file list.
+  "diagnostics": {
+    "inline": { "enabled": false },
+    "button": false,
+  },
+  "inline_code_actions": false,
+  "inlay_hints": { "enabled": false },
+
+  // Git & diffs (gitsigns.config.lua, diffview.config.lua)
+  "git": {
+    "inline_blame": { "enabled": false },
+    "hunk_style": "staged_hollow", // solid for unstaged, hollow for staged
+  },
+  "diff_view_style": "split",
+
+  // Bare UI, matching the minimal Neovim layout.
   "gutter": {
     "line_numbers": true,
     "runnables": false,
@@ -67,9 +91,23 @@
   "indent_guides": { "enabled": false },
   "scrollbar": { "show": "never" },
   "minimap": { "show": "never" },
+  "title_bar": {
+    "show_branch_name": true,
+    "show_worktree_name": true,
+    "show_project_items": true,
+    "show_onboarding_banner": false,
+    "show_user_picture": false,
+    "show_user_menu": false,
+    "show_sign_in": false,
+  },
   "tab_bar": {
     "show_nav_history_buttons": false,
     "show_tab_bar_buttons": false,
+  },
+  "tabs": {
+    "show_close_button": "hidden",
+    "git_status": true,
+    "file_icons": true,
   },
   "toolbar": {
     "breadcrumbs": false,
@@ -78,52 +116,77 @@
     "agent_review": false,
     "code_actions": false,
   },
-  "git": { "inline_blame": { "enabled": false } },
-  "git_panel": { "dock": "left", "tree_view": true },
-  "project_panel": { "dock": "left", "hide_gitignore": false },
+  "status_bar": {
+    "active_language_button": true,
+    "cursor_position_button": true,
+    "pending_keystrokes_indicator": true,
+  },
+  "file_finder": {
+    "file_icons": true,
+    "modal_max_width": "medium",
+  },
+
+  // Panels: tucked away until invoked (e.g. `-` for project panel).
+  "project_panel": {
+    "dock": "left",
+    "hide_gitignore": false,
+    "hide_hidden": false, // oil.nvim show_hidden=true
+    "auto_reveal_entries": true,
+    "button": false,
+  },
+  "git_panel": {
+    "dock": "left",
+    "tree_view": true,
+    "button": false,
+  },
   "outline_panel": { "dock": "left", "button": false },
   "collaboration_panel": { "dock": "left", "button": false },
+  "debugger": { "button": false },
+  "search": { "button": false },
 
-  // Diagnostics: no virtual text (gK toggles them inline), the list on gD.
-  "diagnostics": { "inline": { "enabled": false } },
+  // Integrated terminal is only used for rvw task output.
+  "terminal": {
+    "font_family": "MonoLisa Nerd Font",
+    "dock": "bottom",
+    "copy_on_select": true,
+    "blinking": "off",
+    "cursor_shape": "block",
+    "max_scroll_history_lines": 10000,
+    "toolbar": { "breadcrumbs": false },
+    "button": false,
+  },
 
-  // Formatting (conform.lua): off on save, `gf` formats on demand.
+  // Formatting: off on save (small edits shouldn't reformat whole files);
+  // `gf` formats on demand.
   "format_on_save": "off",
   "languages": {
     "Lua": {
       "tab_size": 2,
       "hard_tabs": false,
-      "formatter": { "external": { "command": "stylua", "arguments": ["-"] } },
     },
-    "JSON": { "tab_size": 2, "formatter": "prettier" },
+    "JSON": {
+      "tab_size": 2,
+    },
     "Markdown": {
       "soft_wrap": "editor_width",
-      "formatter": "prettier",
     },
     "Python": {
-      "language_servers": ["pyright", "ruff", "!basedpyright", "..."],
-      "formatter": [
-        { "external": { "command": "isort", "arguments": ["-"] } },
-        { "external": { "command": "black", "arguments": ["-q", "-"] } },
-      ],
-    },
-    "Clojure": {
-      "formatter": { "external": { "command": "cljstyle", "arguments": ["pipe"] } },
-    },
-    "SQL": {
-      "formatter": { "external": { "command": "sqlfmt", "arguments": ["-"] } },
+      "language_servers": ["pyright", "!basedpyright", "..."],
     },
   },
 
-  // The extensions behind the LSP servers mason installed.
+  // Extensions matching lsp.config.lua and autocmds.lua languages.
+  // Built-in to Zed: TypeScript/JS (vtsls), Bash (bashls), Python, JSON, YAML, Markdown.
   "auto_install_extensions": {
     "clojure": true,
     "kotlin": true,
+    "java": true,
     "lua": true,
     "dockerfile": true,
     "docker-compose": true,
     "sql": true,
     "toml": true,
     "make": true,
+    "vale": true,
   },
 }
